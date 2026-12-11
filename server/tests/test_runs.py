@@ -1,0 +1,284 @@
+import asyncio
+import json
+import socket
+from collections.abc import AsyncIterator
+
+import pytest
+import pytest_asyncio
+import uvicorn
+from httpx import AsyncClient
+
+from app.agent import llm
+from app.main import app
+from app.services.runs import run_registry
+from tests.conftest import auth_headers, login
+
+
+@pytest_asyncio.fixture
+async def live_client(client: AsyncClient) -> AsyncIterator[AsyncClient]:
+    """ASGITransport may buffer a stream, so cancellation is tested over real HTTP."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            lifespan="off",
+            log_level="warning",
+        )
+    )
+    serve_task = asyncio.create_task(server.serve())
+    while not server.started:
+        await asyncio.sleep(0.01)
+    # trust_env=False：避免本机系统代理拦截 127.0.0.1 的测试流量。
+    async with AsyncClient(
+        base_url=f"http://127.0.0.1:{port}", trust_env=False
+    ) as http_client:
+        yield http_client
+    server.should_exit = True
+    await serve_task
+
+
+@pytest.fixture
+def fake_llm(monkeypatch: pytest.MonkeyPatch):
+    async def stream(messages, **kwargs):
+        assert messages[-1]["role"] == "user"
+        for text in ["你好", "，", "世界"]:
+            yield llm.LLMChunk(content=text)
+        yield llm.LLMChunk(
+            finish_reason="stop", tokens_in=12, tokens_out=3
+        )
+
+    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+
+
+@pytest.fixture
+def slow_llm(monkeypatch: pytest.MonkeyPatch):
+    async def stream(messages, **kwargs):
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            yield llm.LLMChunk(content="字")
+
+    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+
+
+def parse_events(lines: list[str]) -> list[dict]:
+    events = []
+    current: dict = {}
+    data_lines: list[str] = []
+    for line in [*lines, ""]:
+        if line == "":
+            if data_lines:
+                current["data"] = json.loads("\n".join(data_lines))
+                events.append(current)
+            current = {}
+            data_lines = []
+        elif line.startswith("event: "):
+            current["event"] = line.removeprefix("event: ")
+        elif line.startswith("id: "):
+            current["id"] = int(line.removeprefix("id: "))
+        elif line.startswith("data: "):
+            data_lines.append(line.removeprefix("data: "))
+    return events
+
+
+async def collect_stream(
+    client: AsyncClient, tokens: dict, payload: dict
+) -> list[dict]:
+    lines: list[str] = []
+    async with client.stream(
+        "POST",
+        "/api/ai/runs/stream",
+        headers=auth_headers(tokens),
+        json=payload,
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        assert response.headers["x-accel-buffering"] == "no"
+        async for line in response.aiter_lines():
+            lines.append(line)
+    return parse_events(lines)
+
+
+async def test_stream_persists_conversation_and_messages(
+    client: AsyncClient, fake_llm
+):
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "你好，SSE"})
+
+    assert events[0]["event"] == "run.started"
+    started = events[0]["data"]
+    assert started["conversation_id"] > 0
+    assert started["message_id"] > 0
+    assert started["conversation_title"] == "你好，SSE"
+    assert [event["id"] for event in events] == list(range(1, len(events) + 1))
+
+    deltas = [event for event in events if event["event"] == "message.delta"]
+    assert "".join(event["data"]["delta"] for event in deltas) == "你好，世界"
+    usage = [event for event in events if event["event"] == "usage"]
+    assert usage[-1]["data"] == {"tokens_in": 12, "tokens_out": 3}
+    assert events[-1]["event"] == "run.completed"
+    assert events[-1]["data"] == {"finish_reason": "stop"}
+    assert not await run_registry.contains(started["run_id"])
+
+    messages = await client.get(
+        f"/api/ai/conversations/{started['conversation_id']}/messages",
+        headers=auth_headers(tokens),
+    )
+    data = messages.json()["data"]
+    assert [item["role"] for item in data] == ["user", "assistant"]
+    assert data[0]["content"] == "你好，SSE"
+    assert data[1]["content"] == "你好，世界"
+    assert data[1]["status"] == "complete"
+
+    conversations = await client.get(
+        "/api/ai/conversations", headers=auth_headers(tokens)
+    )
+    assert conversations.json()["data"][0]["id"] == started["conversation_id"]
+
+
+async def test_stream_appends_to_existing_conversation(
+    client: AsyncClient, fake_llm
+):
+    tokens = await login(client)
+    first = await collect_stream(client, tokens, {"content": "第一轮"})
+    conversation_id = first[0]["data"]["conversation_id"]
+
+    second = await collect_stream(
+        client,
+        tokens,
+        {"content": "第二轮", "conversation_id": conversation_id},
+    )
+    assert second[0]["data"]["conversation_id"] == conversation_id
+    # 首轮对话标题不会被第二轮覆盖
+    assert second[0]["data"]["conversation_title"] == "第一轮"
+
+    messages = await client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(tokens),
+    )
+    roles = [item["role"] for item in messages.json()["data"]]
+    assert roles == ["user", "assistant", "user", "assistant"]
+
+
+async def test_regenerate_replaces_previous_answer(
+    client: AsyncClient, fake_llm, monkeypatch: pytest.MonkeyPatch
+):
+    tokens = await login(client)
+    first = await collect_stream(client, tokens, {"content": "请回答问题"})
+    conversation_id = first[0]["data"]["conversation_id"]
+
+    async def second_stream(messages, **kwargs):
+        # 重新生成时历史中不应包含上一轮回答，也不应重复用户消息
+        contents = [message["content"] for message in messages]
+        assert contents[-1] == "请回答问题"
+        assert contents.count("请回答问题") == 1
+        yield llm.LLMChunk(content="新的回答")
+
+    monkeypatch.setattr(llm, "stream_chat_completion", second_stream)
+    await collect_stream(
+        client,
+        tokens,
+        {"content": "请回答问题", "conversation_id": conversation_id, "regenerate": True},
+    )
+
+    messages = await client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(tokens),
+    )
+    data = messages.json()["data"]
+    assert [item["role"] for item in data] == ["user", "assistant"]
+    assert data[-1]["content"] == "新的回答"
+
+
+async def test_cancel_stops_generation_and_enforces_ownership(
+    client: AsyncClient, live_client: AsyncClient, slow_llm
+):
+    admin = await login(client, "admin")
+    common = await login(client, "common")
+    lines = []
+    run_id = None
+    conversation_id = None
+    async with live_client.stream(
+        "POST",
+        "/api/ai/runs/stream",
+        headers=auth_headers(admin),
+        json={"content": "需要取消的回答"},
+    ) as response:
+        async for line in response.aiter_lines():
+            lines.append(line)
+            if line.startswith("data: ") and '"run_id"' in line:
+                started = json.loads(line.removeprefix("data: "))
+                run_id = started["run_id"]
+                conversation_id = started["conversation_id"]
+                forbidden = await live_client.post(
+                    f"/api/ai/runs/{run_id}/cancel", headers=auth_headers(common)
+                )
+                assert forbidden.status_code == 403
+                cancelled = await live_client.post(
+                    f"/api/ai/runs/{run_id}/cancel", headers=auth_headers(admin)
+                )
+                assert cancelled.status_code == 200
+                assert cancelled.json()["data"]["status"] == "cancelling"
+
+    events = parse_events(lines)
+    assert events[-1]["event"] == "run.completed"
+    assert events[-1]["data"] == {"finish_reason": "cancelled"}
+    assert not await run_registry.contains(run_id)
+
+    messages = await live_client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(admin),
+    )
+    data = messages.json()["data"]
+    assert data[-1]["role"] == "assistant"
+    assert data[-1]["status"] == "cancelled"
+    assert len(data[-1]["content"]) < 200
+
+
+async def test_stream_reports_missing_llm_key(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    async def not_configured(messages, **kwargs):
+        raise llm.LLMConfigError("未配置")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(llm, "stream_chat_completion", not_configured)
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "hi"})
+    assert events[-1]["event"] == "run.error"
+    assert events[-1]["data"]["code"] == "LLM_NOT_CONFIGURED"
+
+
+async def test_stream_requires_authentication(client: AsyncClient):
+    response = await client.post("/api/ai/runs/stream", json={"content": "test"})
+    assert response.status_code == 401
+
+
+async def test_cancelling_unknown_run_returns_404(client: AsyncClient):
+    tokens = await login(client)
+    response = await client.post(
+        "/api/ai/runs/not-found/cancel", headers=auth_headers(tokens)
+    )
+    assert response.status_code == 404
+
+
+async def test_ai_rate_limit_is_per_user(client: AsyncClient):
+    admin = await login(client, "admin")
+    common = await login(client, "common")
+    for _ in range(20):
+        response = await client.post(
+            "/api/ai/runs/not-found/cancel", headers=auth_headers(admin)
+        )
+        assert response.status_code == 404
+    limited = await client.post(
+        "/api/ai/runs/not-found/cancel", headers=auth_headers(admin)
+    )
+    assert limited.status_code == 429
+    # 另一个用户不受影响，说明限流按用户而不是按 IP。
+    other = await client.post(
+        "/api/ai/runs/not-found/cancel", headers=auth_headers(common)
+    )
+    assert other.status_code == 404

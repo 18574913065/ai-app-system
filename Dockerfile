@@ -15,6 +15,8 @@ RUN pnpm build
 FROM nginx:stable-alpine as production-stage
 
 COPY --from=build-stage /app/dist /usr/share/nginx/html
+COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
+COPY deploy/nginx/proxy_params.conf /etc/nginx/proxy_params.conf
 EXPOSE 80
 
 CMD ["nginx", "-g", "daemon off;"]

@@ -70,6 +70,8 @@ declare global {
     VITE_CDN: boolean;
     VITE_HIDE_HOME: string;
     VITE_COMPRESSION: ViteCompression;
+    VITE_USE_FAKE_SERVER: boolean;
+    VITE_API_PROXY_TARGET: string;
   }
 
   /**

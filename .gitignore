@@ -20,3 +20,11 @@ tests/**/coverage/
 *.njsproj
 *.sln
 tsconfig.tsbuildinfo
+
+# Claude / Husky 本地配置
+.claude
+.husky
+
+# 本地日志文件
+*.log
+logs/
