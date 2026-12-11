@@ -2,6 +2,7 @@
 import { initRouter } from "@/router/utils";
 import { storageLocal } from "@pureadmin/utils";
 import { type CSSProperties, ref, computed } from "vue";
+import { demoAccounts, getDemoAccount } from "@/utils/demoAccounts";
 import { useUserStoreHook } from "@/store/modules/user";
 import { usePermissionStoreHook } from "@/store/modules/permission";
 
@@ -20,18 +21,22 @@ const username = ref(useUserStoreHook()?.username);
 
 const options = [
   {
-    value: "admin",
+    value: demoAccounts.admin.username,
     label: "管理员角色"
   },
   {
-    value: "common",
+    value: demoAccounts.common.username,
     label: "普通角色"
   }
 ];
 
 function onChange() {
+  const account = getDemoAccount(username.value);
   useUserStoreHook()
-    .loginByUsername({ username: username.value, password: "admin123" })
+    .loginByUsername({
+      username: account.username,
+      password: account.password
+    })
     .then(res => {
       if (res.success) {
         storageLocal().removeItem("async-routes");

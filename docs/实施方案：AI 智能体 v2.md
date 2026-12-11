@@ -1,7 +1,8 @@
-# 实施方案：在 pure-admin-thin 上搭建 AI 智能体（v2.3）
+# 实施方案：在 pure-admin-thin 上搭建 AI 智能体（v2.4）
 
-> 版本：v2.3　日期：2026-12-10
+> 版本：v2.4　日期：2026-12-11
 > 依据：多轮确认结果（FastAPI-only、DeepSeek + 通义、两个账号、普通用户只读）+ 项目现状核查（纯前端、mock 登录、静态路由 + `/get-async-routes`、`v-perms` 按钮权限）。
+> v2.4 变更：补充 FastGPT / RAGFlow 评估结论（一期不采用）与 GitHub Pages 部署结论（不适用，不能替代 Nginx 与本机后端）。
 > v2.3 变更：补齐 P0 联调页、取消接口、时区和本地无 Docker 验证约定；P0 生产配置仍使用 PostgreSQL，SQLite 仅用于本机认证/SSE 测试。
 > v2.1 变更：业务模块由「通用工单」调整为 **MES 生产工单**；补充 WMS/MES 扩展路线；记录 DeepChat 选型结论（不采用）。
 > v2.2 变更：部署确定为 **阿里云大陆节点 + 公网域名 + ICP 备案 + HTTPS**；Supabase 托管后端方案不采用（不能跑 FastAPI、数据出境、国内访问不稳定）。
@@ -434,6 +435,13 @@ server/
 
 **为什么不做混合检索：** 当前文档量预计几十到几百份，dense + 可选 rerank 足够；BM25/`pg_jieba` 会增加运维和调参成本，放到后续按评估结果再加。
 
+#### 选型备注：FastGPT / RAGFlow 不采用（一期）
+
+- **FastGPT**：LLM 应用 / Agent 编排平台（知识库 + Flow 工作流 + OpenAPI），自带 MongoDB、PostgreSQL/pgvector、AI Proxy、Sandbox 等多套服务；许可证为 Apache 2.0 + 附加条款（多租户 SaaS 需商业授权、不得移除 LOGO）。
+- **RAGFlow**：深度文档理解 RAG 引擎，强项是复杂版式 PDF/表格/扫描件解析、模板化切片与引用溯源；依赖 Elasticsearch/Infinity + MySQL + MinIO + Redis，官方建议 4C16G、50GB 盘起步。
+- **不采用原因**：与「FastAPI 唯一后端 + 自研 Agent 循环 + pgvector 轻量 RAG」的既定架构重叠；两者都需要额外一套数据库和中间件，2C4G 服务器跑不下；本项目文档量（几十到几百份）和格式（PDF/Word、不做 OCR）用现有方案足够；接入还要额外打通用户、权限、审计与 SSE 链路。
+- **重新评估的触发条件**：复杂表格/扫描件解析质量成为瓶颈 → 把 RAGFlow 作为独立解析/检索服务，由 FastAPI 通过 API 调用；需要低代码搭建多个 Agent/工作流 → 再评估 FastGPT。二者都只作为「能力服务」接入，不替换 FastAPI 的鉴权、MES 工具与审计。
+
 ### 5.5 工具清单
 
 | 工具                    | 参数                                                                                                             | 权限         | 说明                                      |
@@ -591,6 +599,8 @@ server {
 }
 ```
 
+**为什么不用 GitHub Pages：** GitHub Pages 只能托管静态文件，不能运行 FastAPI、PostgreSQL，也不能反向代理 `/api` 和 SSE；它最多替代 Nginx 托管 `dist/` 这一小块。备案与否取决于后端服务器所在地：后端仍在阿里云大陆节点就必须 ICP 备案；前后端都放境外虽无需大陆备案，但国内访问不稳定、SSE 不可靠、MES/知识库数据出境，与「数据留在境内」的前提冲突。因此维持「大陆服务器 + 同机 Nginx + 备案」。
+
 **开发（Windows 本机）：**
 
 1. Docker Desktop 起 PostgreSQL + pgvector（`docker compose up -d db`），或 WSL2 里装。
@@ -708,6 +718,8 @@ P0 实现约定：
 - WMS 入库/出库/库存/物料主数据
 - MES 产品主数据、BOM、工艺路线、排产、工序、报工
 - DeepChat 组件依赖（评估后不采用，见 4.5 备注）
+- FastGPT / RAGFlow 等外部 RAG 平台接入（一期自研轻量 RAG，见 5.4 选型备注）
+- GitHub Pages / 纯静态托管（不能跑后端与 SSE，且后端仍需大陆服务器与备案）
 - Supabase 托管后端（不能跑 FastAPI，且数据必须留在境内）
 - 前端 OSS+CDN 分离部署（一期同机 Nginx，量大了再拆）
 

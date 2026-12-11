@@ -3,6 +3,7 @@ import Motion from "./utils/motion";
 import { useRouter } from "vue-router";
 import { message } from "@/utils/message";
 import { loginRules } from "./utils/rule";
+import { defaultDemoAccount, getDemoAccount } from "@/utils/demoAccounts";
 import { ref, reactive, toRaw } from "vue";
 import { debounce } from "@pureadmin/utils";
 import { useNav } from "@/layout/hooks/useNav";
@@ -37,9 +38,22 @@ dataThemeChange(overallStyle.value);
 const { title } = useNav();
 
 const ruleForm = reactive({
-  username: "admin",
-  password: "admin123"
+  username: defaultDemoAccount.username,
+  password: defaultDemoAccount.password
 });
+
+const demoAccountOptions = [
+  { key: "admin", label: "管理员登录" },
+  { key: "common", label: "普通用户登录" }
+] as const;
+
+function quickLogin(key: "admin" | "common") {
+  if (loading.value || disabled.value) return;
+  const account = getDemoAccount(key);
+  ruleForm.username = account.username;
+  ruleForm.password = account.password;
+  void onLogin(ruleFormRef.value);
+}
 
 const onLogin = async (formEl: FormInstance | undefined) => {
   if (!formEl) return;
@@ -161,6 +175,25 @@ useEventListener(document, "keydown", ({ code }) => {
               >
                 登录
               </el-button>
+            </Motion>
+
+            <Motion :delay="300">
+              <el-divider class="!my-4">
+                <span class="text-xs text-[var(--el-text-color-secondary)]">
+                  或
+                </span>
+              </el-divider>
+              <div class="flex gap-2">
+                <el-button
+                  v-for="item in demoAccountOptions"
+                  :key="item.key"
+                  class="flex-1"
+                  :disabled="loading || disabled"
+                  @click="quickLogin(item.key)"
+                >
+                  {{ item.label }}
+                </el-button>
+              </div>
             </Motion>
           </el-form>
         </div>
