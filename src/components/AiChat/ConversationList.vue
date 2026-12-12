@@ -4,7 +4,7 @@ import { ElMessageBox } from "element-plus";
 import type { ConversationItem } from "@/api/ai";
 import Add from "~icons/ri/add-line";
 import Search from "~icons/ri/search-line";
-import ChatDotRound from "~icons/ri/chat-3-line";
+import ChatLineRound from "~icons/ep/chat-line-round";
 import Edit from "~icons/ri/edit-line";
 import Delete from "~icons/ri/delete-bin-6-line";
 
@@ -102,7 +102,7 @@ async function handleDelete(item: ConversationItem) {
         :class="{ active: item.id === currentId }"
         @click="!busy && emit('select', item.id)"
       >
-        <ChatDotRound class="item-icon" />
+        <ChatLineRound class="item-icon" />
         <span class="item-title" :title="item.title">{{ item.title }}</span>
         <span v-if="!busy && item.id === currentId" class="item-actions">
           <el-icon @click.stop="handleRename(item)"><Edit /></el-icon>
@@ -116,9 +116,9 @@ async function handleDelete(item: ConversationItem) {
 <style scoped>
 .conversation-list {
   display: flex;
+  flex-shrink: 0;
   flex-direction: column;
   width: 260px;
-  flex-shrink: 0;
   background: var(--el-bg-color);
   border-right: 1px solid var(--el-border-color-lighter);
 }

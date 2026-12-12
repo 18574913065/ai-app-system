@@ -60,6 +60,17 @@ class PureHttp {
   private httpInterceptorsRequest(): void {
     PureHttp.axiosInstance.interceptors.request.use(
       async (config: PureHttpRequestConfig): Promise<any> => {
+        // FormData 必须交给浏览器设置 multipart/form-data 和 boundary。
+        // 默认头是 application/json，Axios 会把 FormData 直接转成 JSON。
+        if (
+          typeof FormData !== "undefined" &&
+          config.data instanceof FormData
+        ) {
+          const headers = config.headers as
+            | { delete?: (name: string) => void }
+            | undefined;
+          headers?.delete?.("Content-Type");
+        }
         // 优先判断post/get等方法是否传入回调，否则执行初始化设置等回调
         if (typeof config.beforeRequestCallback === "function") {
           config.beforeRequestCallback(config);

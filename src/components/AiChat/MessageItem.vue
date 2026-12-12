@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import MarkdownRenderer from "./MarkdownRenderer.vue";
+import SourceList from "./SourceList.vue";
 import type { ChatMessage } from "@/store/modules/aiChat";
 import Robot from "~icons/ri/robot-2-line";
 import UserIcon from "~icons/ri/user-3-line";
@@ -33,6 +34,10 @@ const emit = defineEmits<{ retry: [] }>();
           <span v-if="message.status === 'streaming'" class="typing-cursor" />
         </template>
       </div>
+      <SourceList
+        v-if="message.role === 'assistant' && message.sources?.length"
+        :sources="message.sources"
+      />
       <div class="meta">
         <el-tag
           v-if="message.status === 'cancelled'"

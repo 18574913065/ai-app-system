@@ -17,7 +17,19 @@ export default {
       component: () => import("@/views/ai/chat/index.vue"),
       meta: {
         title: "AI 工作台",
+        icon: "ep/chat-line-round",
         roles: ["admin", "common"],
+        keepAlive: false
+      }
+    },
+    {
+      path: "/ai/knowledge",
+      name: "AiKnowledge",
+      component: () => import("@/views/ai/knowledge/index.vue"),
+      meta: {
+        title: "知识库管理",
+        icon: "ep/reading",
+        roles: ["admin"],
         keepAlive: false
       }
     }

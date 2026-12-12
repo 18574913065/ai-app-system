@@ -17,6 +17,7 @@ from app.core.deps import CurrentUser
 from app.core.rate_limit import ai_rate_limiter
 from app.core.security import utc_now
 from app.db.session import SessionLocal
+from app.knowledge.search import search_knowledge
 from app.models.conversation import (
     DEFAULT_CONVERSATION_TITLE,
     Conversation,
@@ -125,6 +126,7 @@ async def persist_run(
     error: str | None,
     tokens_in: int,
     tokens_out: int,
+    sources: list[dict[str, Any]] | None = None,
 ) -> None:
     try:
         async with SessionLocal() as session:
@@ -133,6 +135,7 @@ async def persist_run(
             if message is not None:
                 message.content = content
                 message.status = "complete" if status == "completed" else status
+                message.parts = {"sources": sources} if sources else None
             if run is not None:
                 run.status = status
                 run.finish_reason = finish_reason
@@ -182,8 +185,14 @@ async def stream_run(
         )
     run_id = run.id
     assistant_message_id = assistant_message.id
+    sources: list[dict[str, Any]] = []
+    try:
+        async with SessionLocal() as session:
+            sources = await search_knowledge(session, content)
+    except Exception:
+        logger.exception("知识库检索失败", extra={"run_id": run_id})
     handle = await run_registry.register(run_id, user.id)
-    chat_messages = runtime.build_messages(history, content)
+    chat_messages = runtime.build_messages(history, content, sources)
 
     async def event_stream() -> AsyncIterator[str]:
         event_id = 0
@@ -211,6 +220,8 @@ async def stream_run(
                 "conversation_title": conversation.title,
             },
         )
+        if sources:
+            yield sse("citation", {"sources": sources})
 
         try:
             while True:
@@ -287,6 +298,7 @@ async def stream_run(
                 error=error_message,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
+                sources=sources,
             )
 
         if status != "error":

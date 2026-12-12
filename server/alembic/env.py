@@ -8,7 +8,15 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
-from app.models import Conversation, Message, RefreshToken, Run, User  # noqa: F401
+from app.models import (  # noqa: F401
+    Conversation,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    Message,
+    RefreshToken,
+    Run,
+    User,
+)
 from app.models.user import Base
 
 config = context.config

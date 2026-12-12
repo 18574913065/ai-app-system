@@ -31,17 +31,25 @@
 
 常用能力索引：
 
-| 能力                    | 现有实现                                    |
-| ----------------------- | ------------------------------------------- |
-| HTTP / 拦截器 / 刷新令牌 | `src/utils/http`                            |
-| SSE 流式                | `src/utils/sse.ts`                          |
-| 表格                    | `@pureadmin/table` + `RePureTableBar`       |
-| 弹窗                    | `ReDialog`                                  |
-| 分段控件                | `ReSegmented` / `ElSegmented`               |
-| 图标                    | `ReIcon` + iconify（`~icons/...`）          |
-| 权限                    | `v-perms`、`RePerms`、路由 `roles`          |
-| 主题切换                | `useDataThemeChange` + Element CSS 变量     |
-| 演示账号                | `src/utils/demoAccounts.ts`                 |
+| 能力                     | 现有实现                                |
+| ------------------------ | --------------------------------------- |
+| HTTP / 拦截器 / 刷新令牌 | `src/utils/http`                        |
+| SSE 流式                 | `src/utils/sse.ts`                      |
+| 表格                     | `@pureadmin/table` + `RePureTableBar`   |
+| 弹窗                     | `ReDialog`                              |
+| 分段控件                 | `ReSegmented` / `ElSegmented`           |
+| 图标                     | `ReIcon` + iconify（`~icons/...`）      |
+| 权限                     | `v-perms`、`RePerms`、路由 `roles`      |
+| 主题切换                 | `useDataThemeChange` + Element CSS 变量 |
+| 演示账号                 | `src/utils/demoAccounts.ts`             |
+
+### 组件优先（硬性规则）
+
+- 优先使用组件库已有组件及其默认能力：能用组件 prop、slot、事件解决的，不新增自定义组件，也不覆盖默认样式。
+- 不手写或重绘已有组件：空状态用 `el-empty`，表格用 `el-table`，分页用 `el-pagination`，上传用 `el-upload`，弹窗用 `ReDialog` / `el-dialog`，标签用 `el-tag`。
+- 自定义 CSS 只用于布局与必要的品牌化；不为单个页面重写组件默认视觉，不复制组件库已有样式。
+- 表格列默认不设置 `width` / `min-width`，交给 `el-table` 自动分配；确需固定宽度时先说明并征得确认。
+- 需要偏离组件默认外观时，先说明原因与影响范围，确认后再改。
 
 ### 新增依赖或自研前必须确认
 
@@ -106,6 +114,7 @@ cd server
 
 - 引入重复的 UI 组件库、图标库、字体
 - 手写已有封装的替代品（弹窗、表格、分页、权限按钮等）
+- 重写或重绘组件库已有组件（空状态、表格、分页、上传等），或用自定义 CSS 复刻其默认样式
 - 硬编码主题色或魔法间距
 - 为单个页面修改全局样式或 Element Plus 变量
 - 未经确认新增运行时依赖或重构目录

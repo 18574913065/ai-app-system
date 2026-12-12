@@ -9,17 +9,53 @@ export interface ConversationItem {
   updated_at: string;
 }
 
+export interface ChatSource {
+  document_id: number;
+  chunk_id: number;
+  filename: string;
+  page: number | null;
+  snippet: string;
+  similarity: number;
+}
+
 export interface ChatMessageItem {
   id: number | string;
   role: "user" | "assistant";
   content: string;
   status: string;
+  parts?: { sources?: ChatSource[] } | null;
   created_at?: string;
+}
+
+export interface KnowledgeDocumentItem {
+  id: number;
+  filename: string;
+  mime: string;
+  size: number;
+  status: "pending" | "parsing" | "embedding" | "ready" | "failed";
+  error: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ApiResult<T> {
   success: boolean;
   data: T;
+}
+
+export interface KnowledgeDocumentQuery {
+  keyword?: string;
+  status?: "processing" | "ready" | "failed";
+  page?: number;
+  page_size?: number;
+}
+
+export interface KnowledgeDocumentList {
+  success: boolean;
+  data: KnowledgeDocumentItem[];
+  total: number;
+  ready: number;
+  processing: number;
 }
 
 export interface ChatStream {
@@ -88,5 +124,44 @@ export const cancelRun = (runId: string) => {
   return http.request<ApiResult<{ run_id: string; status: string }>>(
     "post",
     `/api/ai/runs/${runId}/cancel`
+  );
+};
+
+export const getKnowledgeDocuments = (params: KnowledgeDocumentQuery = {}) => {
+  return http.request<KnowledgeDocumentList>(
+    "get",
+    "/api/ai/knowledge/documents",
+    { params }
+  );
+};
+
+export const uploadKnowledgeDocument = (file: File) => {
+  const form = new FormData();
+  form.append("file", file);
+  return http.request<ApiResult<KnowledgeDocumentItem>>(
+    "post",
+    "/api/ai/knowledge/documents",
+    { data: form, timeout: 120000 }
+  );
+};
+
+export const getKnowledgeDocumentStatus = (id: number) => {
+  return http.request<ApiResult<KnowledgeDocumentItem>>(
+    "get",
+    `/api/ai/knowledge/documents/${id}/status`
+  );
+};
+
+export const deleteKnowledgeDocument = (id: number) => {
+  return http.request<ApiResult<{ id: number }>>(
+    "delete",
+    `/api/ai/knowledge/documents/${id}`
+  );
+};
+
+export const rebuildKnowledgeDocument = (id: number) => {
+  return http.request<ApiResult<KnowledgeDocumentItem>>(
+    "post",
+    `/api/ai/knowledge/documents/${id}/rebuild`
   );
 };

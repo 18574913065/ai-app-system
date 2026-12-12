@@ -1,1 +1,1 @@
-"""Pure Admin AI backend."""
+"""wsAdmin AI backend."""

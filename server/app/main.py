@@ -4,11 +4,19 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api import auth, conversations, runs
+from app.api import auth, conversations, knowledge, runs
 from app.core.config import get_settings
 from app.db.seed import seed_users
 from app.db.session import SessionLocal, engine
-from app.models import Conversation, Message, RefreshToken, Run, User  # noqa: F401
+from app.models import (  # noqa: F401
+    Conversation,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    Message,
+    RefreshToken,
+    Run,
+    User,
+)
 from app.models.user import Base
 
 settings = get_settings()
@@ -25,7 +33,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title="Pure Admin AI API",
+    title="wsAdmin AI API",
     version="0.1.0",
     docs_url="/docs" if settings.app_env != "production" else None,
     redoc_url=None,
@@ -34,6 +42,7 @@ app = FastAPI(
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_list)
 app.include_router(auth.router)
 app.include_router(conversations.router)
+app.include_router(knowledge.router)
 app.include_router(runs.router)
 
 

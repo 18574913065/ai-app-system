@@ -40,6 +40,30 @@ class Settings(BaseSettings):
     history_max_turns: int = Field(default=10, ge=1, le=50)
     history_max_chars: int = Field(default=6000, ge=500, le=100000)
 
+    # P2 知识库：通义 embedding（OpenAI 兼容接口）
+    dashscope_api_key: str = ""
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    embedding_provider: Literal["auto", "dashscope", "fake"] = "auto"
+    embedding_model: str = "text-embedding-v3"
+    embedding_dim: int = Field(default=1024, ge=256, le=2048)
+    embedding_batch_size: int = Field(default=10, ge=1, le=64)
+    embedding_timeout_seconds: float = Field(default=30, gt=0, le=120)
+    embedding_trust_env: bool = False
+
+    # P2 知识库：通义重排（原生接口，非 OpenAI 兼容）
+    rerank_enabled: bool = False
+    rerank_model: str = "gte-rerank-v2"
+    rerank_base_url: str = "https://dashscope.aliyuncs.com/api/v1"
+    rerank_timeout_seconds: float = Field(default=15, gt=0, le=60)
+
+    upload_dir: str = "./data/uploads"
+    max_upload_mb: int = Field(default=20, ge=1, le=100)
+    knowledge_top_k: int = Field(default=5, ge=1, le=20)
+    knowledge_candidate_k: int = Field(default=20, ge=1, le=100)
+    knowledge_min_similarity: float = Field(default=0.25, ge=0, le=1)
+    knowledge_chunk_size: int = Field(default=700, ge=200, le=2000)
+    knowledge_chunk_overlap: int = Field(default=110, ge=0, le=500)
+
     @field_validator("token_timezone")
     @classmethod
     def validate_timezone(cls, value: str) -> str:
@@ -66,6 +90,10 @@ class Settings(BaseSettings):
         ):
             if len(password) < 12 or password in {"admin123456", "common123456"}:
                 raise ValueError(f"生产环境必须为 {name} 设置至少 12 字符的强密码")
+        if self.embedding_provider == "fake":
+            raise ValueError("生产环境必须使用真实的 embedding 服务")
+        if not self.dashscope_api_key:
+            raise ValueError("生产环境必须配置 DASHSCOPE_API_KEY")
         return self
 
     @property

@@ -7,6 +7,7 @@ import {
   streamChat,
   updateConversation,
   type ChatMessageItem,
+  type ChatSource,
   type ConversationItem
 } from "@/api/ai";
 import { store } from "../utils";
@@ -23,6 +24,7 @@ let messageLoadSeq = 0;
 
 export interface ChatMessage extends ChatMessageItem {
   pending?: boolean;
+  sources?: ChatSource[];
   usage?: { tokens_in: number; tokens_out: number };
 }
 
@@ -36,6 +38,7 @@ interface StreamData {
   tokens_out?: number;
   finish_reason?: string;
   message?: string;
+  sources?: ChatSource[];
 }
 
 function readableError(error: unknown): string {
@@ -87,7 +90,8 @@ export const useAiChatStore = defineStore("ai-chat", {
         if (seq !== messageLoadSeq || this.currentId !== id) return;
         this.messages = result.data.map(message => ({
           ...message,
-          pending: false
+          pending: false,
+          sources: message.parts?.sources ?? []
         }));
       } catch (error) {
         if (seq === messageLoadSeq) this.error = readableError(error);
@@ -162,6 +166,8 @@ export const useAiChatStore = defineStore("ai-chat", {
             this.flushDelta();
           }, FLUSH_INTERVAL);
         }
+      } else if (event.event === "citation") {
+        assistant.sources = data.sources ?? [];
       } else if (event.event === "usage") {
         assistant.usage = {
           tokens_in: data.tokens_in ?? 0,
@@ -289,7 +295,8 @@ export const useAiChatStore = defineStore("ai-chat", {
         }
         this.messages = result.data.map(message => ({
           ...message,
-          pending: false
+          pending: false,
+          sources: message.parts?.sources ?? []
         }));
       } catch {
         // 保留本地内容即可。

@@ -38,4 +38,16 @@ async def get_current_user(
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def require_roles(*roles: str):
+    async def checker(user: CurrentUser) -> User:
+        if not set(user.roles or []).intersection(roles):
+            raise HTTPException(status_code=403, detail="没有操作权限")
+        return user
+
+    return checker
+
+
+AdminUser = Annotated[User, Depends(require_roles("admin"))]
 DbSession = Annotated[AsyncSession, Depends(get_db)]

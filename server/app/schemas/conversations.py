@@ -20,6 +20,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     status: str
+    parts: dict | None = None
     created_at: datetime
 
 

@@ -12,6 +12,7 @@ import { useAiChatStoreHook } from "@/store/modules/aiChat";
 import ConversationList from "@/components/AiChat/ConversationList.vue";
 import MessageItem from "@/components/AiChat/MessageItem.vue";
 import ChatInput from "@/components/AiChat/ChatInput.vue";
+import workspaceIllustration from "@/assets/ai/workspace-illustration.webp";
 
 defineOptions({ name: "AiChat" });
 
@@ -163,7 +164,9 @@ onBeforeUnmount(() => {
 
       <div ref="scrollRef" class="message-scroll" @scroll="onScroll">
         <div v-if="!store.messages.length" class="empty-state">
-          <div class="empty-icon">AI</div>
+          <div class="empty-illustration">
+            <img :src="workspaceIllustration" alt="" />
+          </div>
           <p class="empty-title">AI 工作台</p>
           <p class="empty-desc">
             向助手提问，回答会实时流式输出；刷新页面或切换会话后历史消息不会丢失。
@@ -262,17 +265,17 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 
-.empty-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  font-size: 20px;
-  font-weight: 700;
-  color: #fff;
-  background: linear-gradient(135deg, var(--el-color-primary), #7c9eff);
-  border-radius: 14px;
+.empty-illustration {
+  width: min(280px, 72vw);
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 12px;
+}
+
+.empty-illustration img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
 .empty-title {
