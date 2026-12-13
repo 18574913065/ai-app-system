@@ -20,7 +20,12 @@ const store = useAiChatStoreHook();
 const route = useRoute();
 
 const scrollRef = ref<HTMLElement>();
+const chatInputRef = ref<InstanceType<typeof ChatInput>>();
 const stickToBottom = ref(true);
+
+function fillExample(text: string) {
+  chatInputRef.value?.fillText(text);
+}
 
 const currentTitle = computed(() => {
   if (!store.currentId) return "新会话";
@@ -172,8 +177,18 @@ onBeforeUnmount(() => {
             向助手提问，回答会实时流式输出；刷新页面或切换会话后历史消息不会丢失。
           </p>
           <div class="empty-examples">
-            <span class="example">解释一下 MES 生产工单的状态流转</span>
-            <span class="example">帮我把这段需求拆成实施步骤</span>
+            <span
+              class="example"
+              @click="fillExample('解释一下 MES 生产工单的状态流转')"
+            >
+              解释一下 MES 生产工单的状态流转
+            </span>
+            <span
+              class="example"
+              @click="fillExample('帮我把这段需求拆成实施步骤')"
+            >
+              帮我把这段需求拆成实施步骤
+            </span>
           </div>
         </div>
         <template v-else>
@@ -197,6 +212,7 @@ onBeforeUnmount(() => {
       />
 
       <ChatInput
+        ref="chatInputRef"
         :running="store.running"
         @send="handleSend"
         @stop="store.stop()"
@@ -305,7 +321,16 @@ onBeforeUnmount(() => {
   padding: 6px 12px;
   font-size: 12px;
   color: var(--el-text-color-regular);
+  cursor: pointer;
   background: var(--el-fill-color-light);
   border-radius: 999px;
+  transition:
+    color 0.2s,
+    background-color 0.2s;
+}
+
+.example:hover {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
 }
 </style>

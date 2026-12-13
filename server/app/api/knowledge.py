@@ -10,6 +10,7 @@ from fastapi import (
     Query,
     UploadFile,
 )
+from fastapi.responses import FileResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -183,6 +184,26 @@ async def document_status(
 ):
     document = await get_document_or_404(session, document_id)
     return KnowledgeDocumentResponse(data=document)
+
+
+@router.get("/documents/{document_id}/preview")
+async def preview_document(
+    document_id: int, _: AdminUser, session: DbSession
+):
+    document = await get_document_or_404(session, document_id)
+    path = Path(get_settings().upload_dir) / document.object_key
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="原始文件不存在")
+    mime = document.mime or "application/octet-stream"
+    # 纯文本类型加 charset，避免浏览器用 GBK 渲染 UTF-8 内容乱码
+    if mime.startswith("text/"):
+        mime = f"{mime}; charset=utf-8"
+    return FileResponse(
+        path,
+        media_type=mime,
+        filename=document.filename,
+        content_disposition_type="inline",
+    )
 
 
 @router.delete(

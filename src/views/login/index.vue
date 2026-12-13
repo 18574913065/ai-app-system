@@ -11,6 +11,7 @@ import { useEventListener } from "@vueuse/core";
 import type { FormInstance } from "element-plus";
 import { useLayout } from "@/layout/hooks/useLayout";
 import { useUserStoreHook } from "@/store/modules/user";
+import { useAiChatStoreHook } from "@/store/modules/aiChat";
 import { initRouter, getTopMenu } from "@/router/utils";
 import { bg, avatar, illustration } from "./utils/static";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
@@ -67,6 +68,8 @@ const onLogin = async (formEl: FormInstance | undefined) => {
         })
         .then(res => {
           if (res.success) {
+            // 登录成功先清空上一个账号残留的 AI 会话状态
+            useAiChatStoreHook().$reset();
             // 获取后端路由
             return initRouter().then(() => {
               disabled.value = true;

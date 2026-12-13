@@ -35,6 +35,12 @@ function onKeydown(event: KeyboardEvent) {
     submit();
   }
 }
+
+function fillText(value: string) {
+  text.value = value;
+}
+
+defineExpose({ fillText });
 </script>
 
 <template>

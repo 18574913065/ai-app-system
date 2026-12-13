@@ -54,13 +54,14 @@ if (unref(layoutTheme)) {
 /** 默认灵动模式 */
 const markValue = ref($storage.configure?.showModel ?? "smart");
 
-const logoVal = ref($storage.configure?.showLogo ?? true);
+// 品牌区默认展示，不再受历史缓存里的关闭状态影响
+const logoVal = ref(true);
 
 const settings = reactive({
   greyVal: $storage.configure.grey,
   weakVal: $storage.configure.weak,
   tabsVal: $storage.configure.hideTabs,
-  showLogo: $storage.configure.showLogo,
+  showLogo: true,
   showModel: $storage.configure.showModel,
   hideFooter: $storage.configure.hideFooter,
   multiTagsCache: $storage.configure.multiTagsCache,

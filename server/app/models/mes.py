@@ -135,6 +135,25 @@ class MesEquipment(Base):
     )
 
 
+class MesEquipmentMaintenanceLog(Base):
+    __tablename__ = "mes_equipment_maintenance_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    equipment_id: Mapped[int] = mapped_column(
+        ForeignKey("mes_equipments.id", ondelete="CASCADE"), index=True
+    )
+    equipment_no: Mapped[str] = mapped_column(String(32))
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    end_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now
+    )
+
+
 class MesProductionLog(Base):
     __tablename__ = "mes_production_logs"
 

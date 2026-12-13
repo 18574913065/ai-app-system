@@ -2,11 +2,13 @@
 import { getTopMenu } from "@/router/utils";
 import { useNav } from "@/layout/hooks/useNav";
 
+import BrandIcon from "~icons/ri/robot-2-line";
+
 defineProps({
   collapse: Boolean
 });
 
-const { title, getLogo } = useNav();
+const { title } = useNav();
 </script>
 
 <template>
@@ -19,7 +21,7 @@ const { title, getLogo } = useNav();
         class="sidebar-logo-link"
         :to="getTopMenu()?.path ?? '/'"
       >
-        <img :src="getLogo()" alt="logo" />
+        <BrandIcon class="sidebar-logo-icon" />
         <span class="sidebar-title">{{ title }}</span>
       </router-link>
       <router-link
@@ -29,7 +31,7 @@ const { title, getLogo } = useNav();
         class="sidebar-logo-link"
         :to="getTopMenu()?.path ?? '/'"
       >
-        <img :src="getLogo()" alt="logo" />
+        <BrandIcon class="sidebar-logo-icon" />
         <span class="sidebar-title">{{ title }}</span>
       </router-link>
     </transition>
@@ -50,9 +52,10 @@ const { title, getLogo } = useNav();
     height: 100%;
     padding-left: 10px;
 
-    img {
-      display: inline-block;
-      height: 32px;
+    .sidebar-logo-icon {
+      flex-shrink: 0;
+      font-size: 28px;
+      color: var(--el-color-primary);
     }
 
     .sidebar-title {

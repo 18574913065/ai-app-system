@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     chat_temperature: float = Field(default=0.3, ge=0, le=2)
     chat_max_tokens: int = Field(default=2048, ge=1, le=8192)
     run_timeout_seconds: float = Field(default=60, gt=0, le=600)
+    agent_max_tool_rounds: int = Field(default=3, ge=0, le=5)
     history_max_turns: int = Field(default=10, ge=1, le=50)
     history_max_chars: int = Field(default=6000, ge=500, le=100000)
 

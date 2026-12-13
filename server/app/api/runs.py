@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -36,6 +37,19 @@ ERROR_CODES = {
     llm.LLMRequestError: ("LLM_REQUEST_FAILED", "模型服务暂时不可用，请稍后重试"),
     TimeoutError: ("RUN_TIMEOUT", "生成超时，请重试"),
 }
+
+
+CITATION_PATTERN = re.compile(r"\[(\d+)\]")
+
+
+def used_sources(
+    content: str, sources: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """只有回答里实际出现 [n] 引用时才返回来源。"""
+    cited = {int(match) for match in CITATION_PATTERN.findall(content)}
+    if not cited:
+        return []
+    return sources
 
 
 def format_sse(event: str, data: dict, event_id: int) -> str:
@@ -127,6 +141,7 @@ async def persist_run(
     tokens_in: int,
     tokens_out: int,
     sources: list[dict[str, Any]] | None = None,
+    tool_parts: list[dict[str, Any]] | None = None,
 ) -> None:
     try:
         async with SessionLocal() as session:
@@ -135,7 +150,12 @@ async def persist_run(
             if message is not None:
                 message.content = content
                 message.status = "complete" if status == "completed" else status
-                message.parts = {"sources": sources} if sources else None
+                parts: dict[str, Any] = {}
+                if sources:
+                    parts["sources"] = sources
+                if tool_parts:
+                    parts["tools"] = tool_parts
+                message.parts = parts or None
             if run is not None:
                 run.status = status
                 run.finish_reason = finish_reason
@@ -152,15 +172,33 @@ async def persist_run(
 
 
 def make_producer(
-    messages: list[dict[str, str]],
+    history: list[Message],
+    content: str,
+    sources: list[dict[str, Any]],
+    *,
+    run_id: str,
+    user_id: int,
+    roles: list[str],
     queue: asyncio.Queue[tuple[str, Any]],
     timeout_seconds: float,
 ):
     async def produce() -> None:
         try:
             async with asyncio.timeout(timeout_seconds):
-                async for chunk in runtime.stream_chat(messages):
-                    await queue.put(("chunk", chunk))
+                async for item in runtime.stream_agent(
+                    history,
+                    content,
+                    sources,
+                    run_id=run_id,
+                    user_id=user_id,
+                    roles=roles,
+                ):
+                    if isinstance(item, llm.LLMChunk):
+                        await queue.put(("chunk", item))
+                    elif isinstance(item, runtime.ToolCallEvent):
+                        await queue.put(("tool_call", item))
+                    else:
+                        await queue.put(("tool_result", item))
             await queue.put(("done", None))
         except asyncio.CancelledError:
             raise
@@ -192,11 +230,12 @@ async def stream_run(
     except Exception:
         logger.exception("知识库检索失败", extra={"run_id": run_id})
     handle = await run_registry.register(run_id, user.id)
-    chat_messages = runtime.build_messages(history, content, sources)
+    user_roles = list(user.roles or [])
 
     async def event_stream() -> AsyncIterator[str]:
         event_id = 0
         content_parts: list[str] = []
+        tool_parts: list[dict[str, Any]] = []
         tokens_in = 0
         tokens_out = 0
         finish_reason: str | None = None
@@ -204,7 +243,16 @@ async def stream_run(
         error_message: str | None = None
         last_heartbeat = time.monotonic()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
-        producer = make_producer(chat_messages, queue, settings.run_timeout_seconds)
+        producer = make_producer(
+            history,
+            content,
+            sources,
+            run_id=run_id,
+            user_id=user.id,
+            roles=user_roles,
+            queue=queue,
+            timeout_seconds=settings.run_timeout_seconds,
+        )
 
         def sse(event: str, data: dict) -> str:
             nonlocal event_id
@@ -220,9 +268,8 @@ async def stream_run(
                 "conversation_title": conversation.title,
             },
         )
-        if sources:
-            yield sse("citation", {"sources": sources})
 
+        final_sources: list[dict[str, Any]] = []
         try:
             while True:
                 if await request.is_disconnected():
@@ -273,6 +320,47 @@ async def stream_run(
                             "usage",
                             {"tokens_in": tokens_in, "tokens_out": tokens_out},
                         )
+                elif kind == "tool_call":
+                    event: runtime.ToolCallEvent = value
+                    last_heartbeat = time.monotonic()
+                    tool_parts.append(
+                        {
+                            "tool_call_id": event.tool_call_id,
+                            "name": event.name,
+                            "args": event.args,
+                            "status": "running",
+                        }
+                    )
+                    yield sse(
+                        "tool.call",
+                        {
+                            "tool_call_id": event.tool_call_id,
+                            "name": event.name,
+                            "args": event.args,
+                        },
+                    )
+                elif kind == "tool_result":
+                    event: runtime.ToolResultEvent = value
+                    last_heartbeat = time.monotonic()
+                    for part in tool_parts:
+                        if part["tool_call_id"] == event.tool_call_id:
+                            part.update(
+                                {
+                                    "status": event.status,
+                                    "summary": event.summary,
+                                    "duration_ms": event.duration_ms,
+                                }
+                            )
+                            break
+                    yield sse(
+                        "tool.result",
+                        {
+                            "tool_call_id": event.tool_call_id,
+                            "status": event.status,
+                            "summary": event.summary,
+                            "duration_ms": event.duration_ms,
+                        },
+                    )
                 elif kind == "done":
                     finish_reason = finish_reason or "stop"
                     break
@@ -289,18 +377,23 @@ async def stream_run(
             producer.cancel()
             await asyncio.gather(producer, return_exceptions=True)
             await run_registry.remove(run_id)
+            final_content = "".join(content_parts)
+            final_sources = used_sources(final_content, sources)
             await persist_run(
                 run_id=run_id,
                 assistant_message_id=assistant_message_id,
-                content="".join(content_parts),
+                content=final_content,
                 status=status,
                 finish_reason=finish_reason,
                 error=error_message,
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
-                sources=sources,
+                sources=final_sources,
+                tool_parts=tool_parts,
             )
 
+        if final_sources:
+            yield sse("citation", {"sources": final_sources})
         if status != "error":
             yield sse("run.completed", {"finish_reason": finish_reason or "stop"})
 

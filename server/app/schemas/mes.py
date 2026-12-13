@@ -30,6 +30,7 @@ class WorkOrderOut(BaseModel):
     assignee_name: str | None = None
     equipment_id: int | None
     equipment_no: str | None = None
+    completed_quantity: float | None = None
     created_by: int
     remark: str
     created_at: datetime
@@ -223,6 +224,43 @@ class EquipmentUpdate(BaseModel):
     @classmethod
     def strip_line(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
+
+
+# ── 设备维护记录 ──────────────────────────────────────────────────────────────
+
+class MaintenanceLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    equipment_id: int
+    equipment_no: str
+    start_time: datetime
+    end_time: datetime | None
+    reason: str
+    created_by: int
+    created_at: datetime
+
+
+class MaintenanceLogListResponse(BaseModel):
+    success: bool = True
+    data: list[MaintenanceLogOut]
+
+
+class DashboardResponse(BaseModel):
+    success: bool = True
+    data: "DashboardData"
+
+
+class DashboardData(BaseModel):
+    work_order_total: int = 0
+    work_order_in_progress: int = 0
+    work_order_completed: int = 0
+    equipment_total: int = 0
+    equipment_idle: int = 0
+    equipment_in_use: int = 0
+    equipment_maintenance: int = 0
+    total_reported_quantity: float = 0
+    weekly_reported: list[dict] = []
 
 
 # ── 生产报工 ──────────────────────────────────────────────────────────────────

@@ -4,17 +4,20 @@ from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from app.api import auth, conversations, knowledge, runs
+from app.api import auth, conversations, knowledge, mes, runs
 from app.core.config import get_settings
 from app.db.seed import seed_users
 from app.db.session import SessionLocal, engine
 from app.models import (  # noqa: F401
+    AuditLog,
     Conversation,
     KnowledgeChunk,
     KnowledgeDocument,
     Message,
+    MesWorkOrder,
     RefreshToken,
     Run,
+    ToolCall,
     User,
 )
 from app.models.user import Base
@@ -43,6 +46,7 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_host_li
 app.include_router(auth.router)
 app.include_router(conversations.router)
 app.include_router(knowledge.router)
+app.include_router(mes.router)
 app.include_router(runs.router)
 
 

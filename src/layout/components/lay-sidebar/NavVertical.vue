@@ -2,8 +2,7 @@
 import { useRoute } from "vue-router";
 import { emitter } from "@/utils/mitt";
 import { useNav } from "@/layout/hooks/useNav";
-import { responsiveStorageNameSpace } from "@/config";
-import { storageLocal, isAllEmpty } from "@pureadmin/utils";
+import { isAllEmpty } from "@pureadmin/utils";
 import { findRouteByPath, getParentPaths } from "@/router/utils";
 import { usePermissionStoreHook } from "@/store/modules/permission";
 import { ref, computed, watch, onMounted, onBeforeUnmount } from "vue";
@@ -14,11 +13,8 @@ import LaySidebarCenterCollapse from "../lay-sidebar/components/SidebarCenterCol
 
 const route = useRoute();
 const isShow = ref(false);
-const showLogo = ref(
-  storageLocal().getItem<StorageConfigs>(
-    `${responsiveStorageNameSpace()}configure`
-  )?.showLogo ?? true
-);
+// 默认展示品牌区；系统设置里的 Logo 开关仍可临时隐藏。
+const showLogo = ref(true);
 
 const {
   device,
@@ -74,14 +70,12 @@ watch(
 
 onMounted(() => {
   getSubMenuData();
-
   emitter.on("logoChange", key => {
     showLogo.value = key;
   });
 });
 
 onBeforeUnmount(() => {
-  // 解绑`logoChange`公共事件，防止多次触发
   emitter.off("logoChange");
 });
 </script>

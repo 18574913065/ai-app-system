@@ -26,9 +26,10 @@ class LLMChunk:
     finish_reason: str | None = None
     tokens_in: int | None = None
     tokens_out: int | None = None
+    tool_calls: list[dict] | None = None
 
 
-def _extract_chunk(payload: dict) -> LLMChunk:
+def _extract_chunk(payload: dict) -> tuple[LLMChunk, list[dict]]:
     chunk = LLMChunk()
     usage = payload.get("usage")
     if usage:
@@ -36,20 +37,21 @@ def _extract_chunk(payload: dict) -> LLMChunk:
         chunk.tokens_out = usage.get("completion_tokens")
     choices = payload.get("choices") or []
     if not choices:
-        return chunk
+        return chunk, []
     choice = choices[0]
     delta = choice.get("delta") or {}
     chunk.content = delta.get("content")
     chunk.reasoning = delta.get("reasoning_content")
     chunk.finish_reason = choice.get("finish_reason")
-    return chunk
+    return chunk, delta.get("tool_calls") or []
 
 
 async def stream_chat_completion(
-    messages: list[dict[str, str]],
+    messages: list[dict],
     *,
     model: str | None = None,
     timeout: float | None = None,
+    tools: list[dict] | None = None,
 ) -> AsyncIterator[LLMChunk]:
     """调用 DeepSeek（OpenAI 兼容）流式接口，统一产出 LLMChunk。"""
     settings = get_settings()
@@ -64,6 +66,9 @@ async def stream_chat_completion(
         "temperature": settings.chat_temperature,
         "max_tokens": settings.chat_max_tokens,
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     url = f"{settings.deepseek_base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {settings.deepseek_api_key}",
@@ -88,6 +93,8 @@ async def stream_chat_completion(
                         f"模型服务返回 {response.status_code}: {body[:300]}",
                         status_code=response.status_code,
                     )
+                tool_calls: dict[int, dict] = {}
+                emitted_tool_calls = False
                 async for line in response.aiter_lines():
                     line = line.strip()
                     if not line or not line.startswith("data:"):
@@ -99,7 +106,32 @@ async def stream_chat_completion(
                         payload_json = json.loads(data)
                     except ValueError:
                         continue
-                    yield _extract_chunk(payload_json)
+                    chunk, raw_tool_calls = _extract_chunk(payload_json)
+                    for item in raw_tool_calls:
+                        index = item.get("index", 0)
+                        entry = tool_calls.setdefault(
+                            index,
+                            {"id": "", "name": "", "arguments": ""},
+                        )
+                        if item.get("id"):
+                            entry["id"] = item["id"]
+                        function = item.get("function") or {}
+                        if function.get("name"):
+                            entry["name"] = function["name"]
+                        if function.get("arguments"):
+                            entry["arguments"] += function["arguments"]
+                    if chunk.finish_reason == "tool_calls" and tool_calls:
+                        chunk.tool_calls = [
+                            tool_calls[index]
+                            for index in sorted(tool_calls)
+                        ]
+                        emitted_tool_calls = True
+                    yield chunk
+                if tool_calls and not emitted_tool_calls:
+                    yield LLMChunk(
+                        finish_reason="tool_calls",
+                        tool_calls=[tool_calls[index] for index in sorted(tool_calls)],
+                    )
     except httpx.HTTPError as exc:
         raise LLMRequestError(
             f"无法连接模型服务：{exc.__class__.__name__}"

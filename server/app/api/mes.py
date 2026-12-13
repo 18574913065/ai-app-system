@@ -12,6 +12,10 @@ from app.schemas.mes import (
     EquipmentListResponse,
     EquipmentResponse,
     EquipmentUpdate,
+    DashboardData,
+    DashboardResponse,
+    MaintenanceLogListResponse,
+    MaintenanceLogOut,
     ProductionLogCreate,
     ProductionLogListResponse,
     ProductionLogResponse,
@@ -237,15 +241,67 @@ async def create_equipment(
 async def update_equipment(
     equipment_id: int,
     payload: EquipmentUpdate,
-    _: AdminUser,
+    user: AdminUser,
     session: DbSession,
 ):
     try:
         eq = await mes_service.get_equipment(session, equipment_id)
-        eq = await mes_service.update_equipment(session, eq, payload)
+        eq = await mes_service.update_equipment(session, eq, payload, user_id=user.id)
     except (
         mes_service.EquipmentNotFoundError,
         mes_service.EquipmentValidationError,
     ) as exc:
         raise _http_error(exc) from exc
     return EquipmentResponse(data=eq)
+
+
+@router.get(
+    "/equipments/{equipment_id}/maintenance-logs",
+    response_model=MaintenanceLogListResponse,
+)
+async def list_maintenance_logs(
+    equipment_id: int, _: CurrentUser, session: DbSession
+):
+    try:
+        eq = await mes_service.get_equipment(session, equipment_id)
+    except mes_service.EquipmentNotFoundError as exc:
+        raise _http_error(exc) from exc
+    logs = await mes_service.list_maintenance_logs(session, eq.id)
+    return MaintenanceLogListResponse(
+        data=[
+            MaintenanceLogOut.model_validate(log) for log in logs
+        ]
+    )
+
+
+@router.delete("/equipments/{equipment_id}", status_code=204)
+async def delete_equipment(
+    equipment_id: int, _: AdminUser, session: DbSession
+):
+    try:
+        await mes_service.delete_equipment(session, equipment_id)
+    except (
+        mes_service.EquipmentNotFoundError,
+        mes_service.EquipmentConflictError,
+    ) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/work-orders/{order_id}", status_code=204)
+async def delete_work_order(
+    order_id: int, _: AdminUser, session: DbSession
+):
+    try:
+        order = await mes_service.get_work_order(session, _, order_id)
+        await mes_service.delete_work_order(session, order)
+    except (
+        mes_service.WorkOrderNotFoundError,
+        mes_service.WorkOrderConflictError,
+    ) as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/dashboard", response_model=DashboardResponse)
+async def get_dashboard(_: CurrentUser, session: DbSession):
+    data = await mes_service.get_dashboard_stats(session)
+    return DashboardResponse(data=DashboardData(**data))

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import MarkdownRenderer from "./MarkdownRenderer.vue";
 import SourceList from "./SourceList.vue";
+import ToolCallList from "./ToolCallList.vue";
 import type { ChatMessage } from "@/store/modules/aiChat";
 import Robot from "~icons/ri/robot-2-line";
 import UserIcon from "~icons/ri/user-3-line";
@@ -34,6 +35,10 @@ const emit = defineEmits<{ retry: [] }>();
           <span v-if="message.status === 'streaming'" class="typing-cursor" />
         </template>
       </div>
+      <ToolCallList
+        v-if="message.role === 'assistant' && message.tools?.length"
+        :tools="message.tools"
+      />
       <SourceList
         v-if="message.role === 'assistant' && message.sources?.length"
         :sources="message.sources"
@@ -108,8 +113,8 @@ const emit = defineEmits<{ retry: [] }>();
 .body {
   display: flex;
   flex-direction: column;
-  max-width: min(78%, 860px);
   gap: 4px;
+  max-width: min(78%, 860px);
 }
 
 .is-user .body {
@@ -134,8 +139,8 @@ const emit = defineEmits<{ retry: [] }>();
 
 .user-text {
   margin: 0;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .meta {

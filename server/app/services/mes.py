@@ -16,6 +16,7 @@ from app.models.mes import (
     WORK_ORDER_TRANSITIONS,
     AuditLog,
     MesEquipment,
+    MesEquipmentMaintenanceLog,
     MesProductionLog,
     MesWorkOrder,
 )
@@ -136,6 +137,23 @@ async def attach_assignee_names(
         eq_nos = dict(result.all())
         for order in orders:
             order.equipment_no = eq_nos.get(order.equipment_id)
+
+    # 报工进度汇总
+    order_ids = [order.id for order in orders]
+    if order_ids:
+        result = await session.execute(
+            select(
+                MesProductionLog.work_order_id,
+                func.coalesce(func.sum(MesProductionLog.quantity), 0),
+            )
+            .where(MesProductionLog.work_order_id.in_(order_ids))
+            .group_by(MesProductionLog.work_order_id)
+        )
+        qty_map = dict(result.all())
+    else:
+        qty_map = {}
+    for order in orders:
+        order.completed_quantity = float(qty_map.get(order.id, 0))
 
 
 async def list_work_orders(
@@ -413,6 +431,13 @@ async def update_work_order(
             raise WorkOrderConflictError(
                 f"不允许从 {order.status} 流转到 {new_status}"
             )
+        if new_status in ("released", "in_progress") and order.equipment_id:
+            eq = await session.get(MesEquipment, order.equipment_id)
+            if eq and eq.status == "maintenance":
+                raise WorkOrderConflictError(
+                    f"关联设备 {eq.equipment_no}（{eq.name}）正在维护中，"
+                    f"不允许{ '下达' if new_status == 'released' else '开工' }"
+                )
         order.status = new_status
         if new_status == "in_progress" and order.actual_start is None:
             order.actual_start = now
@@ -420,6 +445,15 @@ async def update_work_order(
             order.actual_end = now
         elif new_status == "closed":
             order.closed_at = now
+
+        # 设备状态联动：开工 → 使用中；完工/关闭 → 空闲（维护中不动）
+        if order.equipment_id:
+            eq = await session.get(MesEquipment, order.equipment_id)
+            if eq and eq.status != "maintenance":
+                if new_status == "in_progress":
+                    eq.status = "in_use"
+                elif new_status in ("completed", "closed"):
+                    eq.status = "idle"
 
     for field, value in data.items():
         setattr(order, field, value)
@@ -485,7 +519,9 @@ async def history_user_names(
 
 
 def order_to_tool_dict(
-    order: MesWorkOrder, assignee_name: str | None = None
+    order: MesWorkOrder,
+    assignee_name: str | None = None,
+    equipment_no: str | None = None,
 ) -> dict[str, Any]:
     return {
         "work_order_no": order.work_order_no,
@@ -496,6 +532,7 @@ def order_to_tool_dict(
         "status": order.status,
         "priority": order.priority,
         "production_line": order.production_line,
+        "equipment_no": equipment_no,
         "planned_start": order.planned_start.isoformat()
         if order.planned_start
         else None,
@@ -594,15 +631,151 @@ async def create_equipment(
 
 
 async def update_equipment(
-    session: AsyncSession, eq: MesEquipment, payload: EquipmentUpdate
+    session: AsyncSession, eq: MesEquipment, payload: EquipmentUpdate,
+    user_id: int | None = None,
 ) -> MesEquipment:
     data = payload.model_dump(exclude_unset=True)
+    old_status = eq.status
     for field, value in data.items():
         setattr(eq, field, value)
+    new_status = eq.status
     eq.updated_at = utc_now()
+
+    # 维护记录联动：进入 maintenance → 建记录；离开 → 补全 end_time
+    if old_status != new_status and new_status == "maintenance":
+        session.add(
+            MesEquipmentMaintenanceLog(
+                equipment_id=eq.id,
+                equipment_no=eq.equipment_no,
+                start_time=utc_now(),
+                reason=eq.remark or "",
+                created_by=user_id or eq.created_by,
+            )
+        )
+    elif old_status == "maintenance" and new_status != "maintenance":
+        result = await session.execute(
+            select(MesEquipmentMaintenanceLog)
+            .where(
+                MesEquipmentMaintenanceLog.equipment_id == eq.id,
+                MesEquipmentMaintenanceLog.end_time.is_(None),
+            )
+            .order_by(MesEquipmentMaintenanceLog.id.desc())
+            .limit(1)
+        )
+        open_log = result.scalar_one_or_none()
+        if open_log:
+            open_log.end_time = utc_now()
+
     await session.commit()
     await session.refresh(eq)
     return eq
+
+
+async def list_maintenance_logs(
+    session: AsyncSession, equipment_id: int
+) -> list[MesEquipmentMaintenanceLog]:
+    result = await session.execute(
+        select(MesEquipmentMaintenanceLog)
+        .where(MesEquipmentMaintenanceLog.equipment_id == equipment_id)
+        .order_by(MesEquipmentMaintenanceLog.start_time.desc())
+    )
+    return list(result.scalars().all())
+
+
+async def get_dashboard_stats(session: AsyncSession) -> dict[str, Any]:
+    # 工单统计
+    wo_total = await session.scalar(
+        select(func.count()).select_from(MesWorkOrder)
+    )
+    wo_in_progress = await session.scalar(
+        select(func.count())
+        .select_from(MesWorkOrder)
+        .where(MesWorkOrder.status == "in_progress")
+    )
+    wo_completed = await session.scalar(
+        select(func.count())
+        .select_from(MesWorkOrder)
+        .where(MesWorkOrder.status == "completed")
+    )
+    # 设备统计
+    eq_total = await session.scalar(
+        select(func.count()).select_from(MesEquipment)
+    )
+    eq_idle = await session.scalar(
+        select(func.count())
+        .select_from(MesEquipment)
+        .where(MesEquipment.status == "idle")
+    )
+    eq_in_use = await session.scalar(
+        select(func.count())
+        .select_from(MesEquipment)
+        .where(MesEquipment.status == "in_use")
+    )
+    eq_maintenance = await session.scalar(
+        select(func.count())
+        .select_from(MesEquipment)
+        .where(MesEquipment.status == "maintenance")
+    )
+    # 报工总数
+    total_qty = await session.scalar(
+        select(func.coalesce(func.sum(MesProductionLog.quantity), 0))
+    )
+    # 近 7 天报工趋势
+    now = utc_now()
+    seven_days_ago = now - timedelta(days=7)
+    rows = await session.execute(
+        select(
+            func.date(MesProductionLog.created_at).label("day"),
+            func.coalesce(func.sum(MesProductionLog.quantity), 0).label("qty"),
+        )
+        .where(MesProductionLog.created_at >= seven_days_ago)
+        .group_by(func.date(MesProductionLog.created_at))
+        .order_by(func.date(MesProductionLog.created_at))
+    )
+    qty_by_day = {str(r.day): float(r.qty) for r in rows.all()}
+    weekly = []
+    for i in range(6, -1, -1):
+        d = (now - timedelta(days=i)).strftime("%Y-%m-%d")
+        weekly.append({"date": d, "quantity": qty_by_day.get(d, 0)})
+
+    return {
+        "work_order_total": wo_total or 0,
+        "work_order_in_progress": wo_in_progress or 0,
+        "work_order_completed": wo_completed or 0,
+        "equipment_total": eq_total or 0,
+        "equipment_idle": eq_idle or 0,
+        "equipment_in_use": eq_in_use or 0,
+        "equipment_maintenance": eq_maintenance or 0,
+        "total_reported_quantity": float(total_qty or 0),
+        "weekly_reported": weekly,
+    }
+
+
+async def delete_equipment(session: AsyncSession, equipment_id: int) -> None:
+    eq = await session.get(MesEquipment, equipment_id)
+    if eq is None:
+        raise EquipmentNotFoundError("设备不存在")
+    # 检查是否有工单引用
+    ref_count = await session.scalar(
+        select(func.count())
+        .select_from(MesWorkOrder)
+        .where(MesWorkOrder.equipment_id == equipment_id)
+    )
+    if ref_count and ref_count > 0:
+        raise EquipmentConflictError(
+            f"设备 {eq.equipment_no} 已被 {ref_count} 张工单引用，不能删除"
+        )
+    await session.delete(eq)
+    await session.commit()
+
+
+async def delete_work_order(
+    session: AsyncSession, order: MesWorkOrder
+) -> None:
+    if order.status != "draft":
+        raise WorkOrderConflictError("只有草稿状态的工单可以删除")
+    await session.delete(order)
+    await session.commit()
 
 
 def equipment_to_tool_dict(eq: MesEquipment) -> dict[str, Any]:

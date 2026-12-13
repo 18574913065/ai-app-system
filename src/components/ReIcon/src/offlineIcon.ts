@@ -7,6 +7,9 @@ import EpHomeFilled from "~icons/ep/home-filled?raw";
 import EpChatDotRound from "~icons/ep/chat-dot-round?raw";
 import EpChatLineRound from "~icons/ep/chat-line-round?raw";
 import EpReading from "~icons/ep/reading?raw";
+import EpTickets from "~icons/ep/tickets?raw";
+import EpCpu from "~icons/ep/cpu?raw";
+import EpEditPen from "~icons/ep/edit-pen?raw";
 
 // https://icon-sets.iconify.design/ri/?keyword=ri
 import RiSearchLine from "~icons/ri/search-line?raw";
@@ -18,6 +21,9 @@ const icons = [
   ["ep/chat-dot-round", EpChatDotRound],
   ["ep/chat-line-round", EpChatLineRound],
   ["ep/reading", EpReading],
+  ["ep/tickets", EpTickets],
+  ["ep/cpu", EpCpu],
+  ["ep/edit-pen", EpEditPen],
   // Remix Icon: https://github.com/Remix-Design/RemixIcon
   ["ri/search-line", RiSearchLine],
   ["ri/information-line", RiInformationLine]

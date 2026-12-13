@@ -128,26 +128,26 @@
 
 统一前缀 `/api/ai`，全部要求 `Authorization: Bearer <accessToken>`。
 
-| 方法   | 路径                                       | 说明                                  | 权限        |
-| ------ | ------------------------------------------ | ------------------------------------- | ----------- |
-| POST   | `/api/ai/runs/stream`                      | 发起一轮对话，返回 SSE                | 登录用户    |
-| POST   | `/api/ai/runs/{run_id}/cancel`             | 取消生成                              | 本人        |
-| GET    | `/api/ai/conversations`                    | 会话列表                              | 本人        |
-| POST   | `/api/ai/conversations`                    | 新建会话                              | 本人        |
-| PATCH  | `/api/ai/conversations/{id}`               | 重命名/归档                           | 本人        |
-| DELETE | `/api/ai/conversations/{id}`               | 删除会话                              | 本人        |
-| GET    | `/api/ai/conversations/{id}/messages`      | 历史消息                              | 本人        |
-| POST   | `/api/ai/files`                            | 上传附件（暂只存文件）                | 登录用户    |
-| GET    | `/api/ai/knowledge/documents`              | 文档列表                              | 管理员      |
-| POST   | `/api/ai/knowledge/documents`              | 上传并入库                            | 管理员      |
-| DELETE | `/api/ai/knowledge/documents/{id}`         | 删除文档及切片                        | 管理员      |
-| POST   | `/api/ai/knowledge/documents/{id}/rebuild` | 重新解析/向量化                       | 管理员      |
-| GET    | `/api/ai/knowledge/documents/{id}/status`  | 解析进度                              | 管理员      |
-| GET    | `/api/ai/mes/work-orders`                  | 生产工单列表（普通用户仅本人/被指派） | 登录用户    |
-| GET    | `/api/ai/mes/work-orders/{id}`             | 生产工单详情                          | 登录用户    |
-| POST   | `/api/ai/mes/work-orders`                  | 新建生产工单（页面手工创建）          | 管理员      |
-| PATCH  | `/api/ai/mes/work-orders/{id}`             | 修改工单/状态流转/关闭                | 管理员      |
-| GET    | `/api/ai/audit/tool-calls`                 | 工具调用审计                          | 管理员      |
+| 方法   | 路径                                       | 说明                                  | 权限     |
+| ------ | ------------------------------------------ | ------------------------------------- | -------- |
+| POST   | `/api/ai/runs/stream`                      | 发起一轮对话，返回 SSE                | 登录用户 |
+| POST   | `/api/ai/runs/{run_id}/cancel`             | 取消生成                              | 本人     |
+| GET    | `/api/ai/conversations`                    | 会话列表                              | 本人     |
+| POST   | `/api/ai/conversations`                    | 新建会话                              | 本人     |
+| PATCH  | `/api/ai/conversations/{id}`               | 重命名/归档                           | 本人     |
+| DELETE | `/api/ai/conversations/{id}`               | 删除会话                              | 本人     |
+| GET    | `/api/ai/conversations/{id}/messages`      | 历史消息                              | 本人     |
+| POST   | `/api/ai/files`                            | 上传附件（暂只存文件）                | 登录用户 |
+| GET    | `/api/ai/knowledge/documents`              | 文档列表                              | 管理员   |
+| POST   | `/api/ai/knowledge/documents`              | 上传并入库                            | 管理员   |
+| DELETE | `/api/ai/knowledge/documents/{id}`         | 删除文档及切片                        | 管理员   |
+| POST   | `/api/ai/knowledge/documents/{id}/rebuild` | 重新解析/向量化                       | 管理员   |
+| GET    | `/api/ai/knowledge/documents/{id}/status`  | 解析进度                              | 管理员   |
+| GET    | `/api/ai/mes/work-orders`                  | 生产工单列表（普通用户仅本人/被指派） | 登录用户 |
+| GET    | `/api/ai/mes/work-orders/{id}`             | 生产工单详情                          | 登录用户 |
+| POST   | `/api/ai/mes/work-orders`                  | 新建生产工单（页面手工创建）          | 管理员   |
+| PATCH  | `/api/ai/mes/work-orders/{id}`             | 修改工单/状态流转/关闭                | 管理员   |
+| GET    | `/api/ai/audit/tool-calls`                 | 工具调用审计                          | 管理员   |
 
 说明：
 
@@ -174,18 +174,18 @@ Accept: text/event-stream
 
 事件（每帧带递增 `id:`，便于排查与后续重放）：
 
-| event             | data 关键字段                                   | 前端表现           |
-| ----------------- | ----------------------------------------------- | ------------------ |
-| `run.started`     | `run_id, conversation_id, message_id`           | 创建占位消息       |
-| `message.delta`   | `delta`                                         | 追加正文           |
-| `reasoning.delta` | `delta`                                         | 折叠思考区（预留） |
-| `tool.call`       | `tool_call_id, name, args`                      | 工具卡片「调用中」 |
-| `tool.result`     | `tool_call_id, status, summary`                 | 工具卡片结果       |
-| `citation`        | `sources[]`                                     | 引用来源列表       |
-| `usage`           | `tokens_in, tokens_out`                         | 底部统计           |
-| `run.completed`   | `finish_reason`                                 | 结束流式状态       |
-| `run.error`       | `code, message`                                 | 错误提示、可重试   |
-| `: heartbeat`     | 注释行                                          | 前端忽略           |
+| event             | data 关键字段                         | 前端表现           |
+| ----------------- | ------------------------------------- | ------------------ |
+| `run.started`     | `run_id, conversation_id, message_id` | 创建占位消息       |
+| `message.delta`   | `delta`                               | 追加正文           |
+| `reasoning.delta` | `delta`                               | 折叠思考区（预留） |
+| `tool.call`       | `tool_call_id, name, args`            | 工具卡片「调用中」 |
+| `tool.result`     | `tool_call_id, status, summary`       | 工具卡片结果       |
+| `citation`        | `sources[]`                           | 引用来源列表       |
+| `usage`           | `tokens_in, tokens_out`               | 底部统计           |
+| `run.completed`   | `finish_reason`                       | 结束流式状态       |
+| `run.error`       | `code, message`                       | 错误提示、可重试   |
+| `: heartbeat`     | 注释行                                | 前端忽略           |
 
 规则：
 
@@ -221,14 +221,14 @@ src/
 
 ### 4.2 需要改动的现有文件
 
-| 文件                                             | 改动                                                                                                  |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `vite.config.ts`                                 | `server.proxy` 增加 `/api`、`/login`、`/refresh-token`、`/get-async-routes` → `http://127.0.0.1:8000` |
-| `build/plugins.ts`                               | 开发时**停用 `vitePluginFakeServer`**，否则 mock 会拦截登录请求                                       |
-| `mock/`                                          | 可保留作参考，但不再参与开发链路                                                                      |
-| `src/router/modules/ai.ts`                       | 新增，`meta.roles` 控制菜单；`meta.rank` 控制位置                                                     |
-| `src/utils/http/index.ts`                        | 不需要改；普通接口超时 10s，上传接口单独设 120s                                                       |
-| `src/views/login/index.vue`                      | 不需要改                                                                                              |
+| 文件                        | 改动                                                                                                  |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `vite.config.ts`            | `server.proxy` 增加 `/api`、`/login`、`/refresh-token`、`/get-async-routes` → `http://127.0.0.1:8000` |
+| `build/plugins.ts`          | 开发时**停用 `vitePluginFakeServer`**，否则 mock 会拦截登录请求                                       |
+| `mock/`                     | 可保留作参考，但不再参与开发链路                                                                      |
+| `src/router/modules/ai.ts`  | 新增，`meta.roles` 控制菜单；`meta.rank` 控制位置                                                     |
+| `src/utils/http/index.ts`   | 不需要改；普通接口超时 10s，上传接口单独设 120s                                                       |
+| `src/views/login/index.vue` | 不需要改                                                                                              |
 
 `package.json` 新增依赖：
 
@@ -243,20 +243,22 @@ markdown-it  dompurify  shiki  @types/markdown-it
 ```text
 /ai
 ├── /ai/chat         AI 工作台        roles: ["admin", "common"]  rank: 1
-├── /ai/mes          MES 生产工单     roles: ["admin", "common"]  rank: 2
-└── /ai/knowledge    知识库管理       roles: ["admin"]            rank: 3
+└── /ai/knowledge    知识库管理       roles: ["admin"]
+
+/mes
+└── /mes/workorders  MES 生产工单     roles: ["admin", "common"]  rank: 2（顶级菜单）
 ```
 
 - 页面权限继续用 `meta.roles`，由 `filterNoPermissionTree` 按登录返回的 `roles` 过滤。
 - **按钮权限用 `v-perms` / `<RePerms>` / `hasPerms()`**，它读登录接口返回的 `permissions`，且支持 `*:*:*`。现有 `v-auth` 读的是路由 `meta.auths`，不适合这里。
 - 权限码建议：
 
-| 权限码                | 说明                 | admin | common |
-| --------------------- | -------------------- | ----- | ------ |
-| `ai:chat:use`         | 使用 AI 工作台       | ✓     | ✓      |
-| `ai:mes:read`         | 查看生产工单         | ✓     | ✓      |
-| `ai:mes:write`        | 新建/修改/关闭工单   | ✓     | ×      |
-| `ai:knowledge:manage` | 知识库维护           | ✓     | ×      |
+| 权限码                | 说明               | admin | common |
+| --------------------- | ------------------ | ----- | ------ |
+| `ai:chat:use`         | 使用 AI 工作台     | ✓     | ✓      |
+| `ai:mes:read`         | 查看生产工单       | ✓     | ✓      |
+| `ai:mes:write`        | 新建/修改/关闭工单 | ✓     | ×      |
+| `ai:knowledge:manage` | 知识库维护         | ✓     | ×      |
 
 - AI 工作台设置 `meta.keepAlive: false`，流式状态由 Pinia 管理，避免多标签重复连接。
 - 多标签打开两个会话用 `?id=` 区分。
@@ -616,13 +618,13 @@ server {
 
 按 1 名全栈开发估算（人日）：
 
-| 阶段                   | 工作量    | 内容                                                                                                         | 验收标准                                                                          |
-| ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| **P0 全链路**          | 2 天      | FastAPI 骨架、两个种子账号、`/login`、`/refresh-token`、`/get-async-routes`、SSE 回显、临时联调页、Vite 代理、Nginx 配置 | 登录成功；SSE 逐字到达；停止后服务端停止；生产代理不缓冲                          |
-| **P1 对话工作台**      | 5 天      | 会话 CRUD、DeepSeek 流式、Markdown/代码渲染、停止/重发、历史持久化                                           | 刷新后消息不丢；流式不卡顿；普通用户看不到知识库菜单                              |
-| **P2 知识库问答**      | 5 天      | 上传解析、切片、通义 embedding、pgvector 检索、引用展示、知识库管理页                                        | PDF/Word 可入库；回答带可点击来源；管理员可删除/重建                              |
-| **P3 MES 工单自动化**  | 5 天      | MES 生产工单表与页面、5 个工具、状态流转校验、角色白名单、审计、提示词约束                                   | 普通用户只能查本人/被指派；管理员可通过对话建单/改单/关单；非法流转 409；越权 403 |
-| **合计**               | **17 天** |                                                                                                              | 约 3–4 周                                                                         |
+| 阶段                  | 工作量    | 内容                                                                                                                     | 验收标准                                                                          |
+| --------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| **P0 全链路**         | 2 天      | FastAPI 骨架、两个种子账号、`/login`、`/refresh-token`、`/get-async-routes`、SSE 回显、临时联调页、Vite 代理、Nginx 配置 | 登录成功；SSE 逐字到达；停止后服务端停止；生产代理不缓冲                          |
+| **P1 对话工作台**     | 5 天      | 会话 CRUD、DeepSeek 流式、Markdown/代码渲染、停止/重发、历史持久化                                                       | 刷新后消息不丢；流式不卡顿；普通用户看不到知识库菜单                              |
+| **P2 知识库问答**     | 5 天      | 上传解析、切片、通义 embedding、pgvector 检索、引用展示、知识库管理页                                                    | PDF/Word 可入库；回答带可点击来源；管理员可删除/重建                              |
+| **P3 MES 工单自动化** | 5 天      | MES 生产工单表与页面、5 个工具、状态流转校验、角色白名单、审计、提示词约束                                               | 普通用户只能查本人/被指派；管理员可通过对话建单/改单/关单；非法流转 409；越权 403 |
+| **合计**              | **17 天** |                                                                                                                          | 约 3–4 周                                                                         |
 
 建议顺序：P0 → P1 → P2 → P3。P0 必须先做，SSE 与 Nginx 缓冲是最容易「本地正常、线上失败」的部分。
 

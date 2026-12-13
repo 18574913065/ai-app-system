@@ -9,6 +9,7 @@ import { useRouter, useRoute } from "vue-router";
 import { router, remainingPaths } from "@/router";
 import { computed, type CSSProperties } from "vue";
 import { useAppStoreHook } from "@/store/modules/app";
+import { useAiChatStoreHook } from "@/store/modules/aiChat";
 import { useUserStoreHook } from "@/store/modules/user";
 import { useGlobal, isAllEmpty } from "@pureadmin/utils";
 import { usePermissionStoreHook } from "@/store/modules/permission";
@@ -81,6 +82,8 @@ export function useNav() {
 
   /** 退出登录 */
   function logout() {
+    // 清空上一个账号的会话与消息，避免切换账号后继续使用旧会话
+    useAiChatStoreHook().$reset();
     useUserStoreHook().logOut();
   }
 

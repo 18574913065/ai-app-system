@@ -13,6 +13,7 @@ import dayjs from "dayjs";
 import {
   deleteKnowledgeDocument,
   getKnowledgeDocuments,
+  previewKnowledgeDocument,
   rebuildKnowledgeDocument,
   uploadKnowledgeDocument,
   type KnowledgeDocumentItem
@@ -370,6 +371,23 @@ async function removeDocument(document: KnowledgeDocumentItem) {
   }
 }
 
+const previewingId = ref<number>();
+
+async function previewDocument(document: KnowledgeDocumentItem) {
+  if (previewingId.value) return;
+  previewingId.value = document.id;
+  try {
+    const blob = await previewKnowledgeDocument(document.id);
+    const url = URL.createObjectURL(blob);
+    window.open(url, "_blank");
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  } finally {
+    previewingId.value = undefined;
+  }
+}
+
 async function rebuildDocument(document: KnowledgeDocumentItem) {
   try {
     await rebuildKnowledgeDocument(document.id);
@@ -494,10 +512,16 @@ onBeforeUnmount(stopPolling);
           <template #default="{ row }">
             <div class="file-cell">
               <Document class="file-icon" />
-              <span class="file-name" :title="row.filename">
+              <el-link
+                type="primary"
+                :underline="false"
+                class="file-name"
+                :title="row.filename"
+                :disabled="previewingId === row.id"
+                @click="previewDocument(row)"
+              >
                 {{ row.filename }}
-              </span>
-              <span class="file-type">{{ fileType(row.filename) }}</span>
+              </el-link>
             </div>
             <span v-if="row.error" class="file-error">
               {{ errorLabel(row.error) }}

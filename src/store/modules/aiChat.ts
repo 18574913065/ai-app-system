@@ -8,8 +8,10 @@ import {
   updateConversation,
   type ChatMessageItem,
   type ChatSource,
+  type ChatToolCall,
   type ConversationItem
 } from "@/api/ai";
+import { useUserStoreHook } from "@/store/modules/user";
 import { store } from "../utils";
 import type { ServerSentEvent } from "@/utils/sse";
 
@@ -25,6 +27,7 @@ let messageLoadSeq = 0;
 export interface ChatMessage extends ChatMessageItem {
   pending?: boolean;
   sources?: ChatSource[];
+  tools?: ChatToolCall[];
   usage?: { tokens_in: number; tokens_out: number };
 }
 
@@ -39,6 +42,12 @@ interface StreamData {
   finish_reason?: string;
   message?: string;
   sources?: ChatSource[];
+  tool_call_id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+  status?: "running" | "success" | "error";
+  summary?: string;
+  duration_ms?: number;
 }
 
 function readableError(error: unknown): string {
@@ -48,6 +57,7 @@ function readableError(error: unknown): string {
 
 export const useAiChatStore = defineStore("ai-chat", {
   state: () => ({
+    owner: "",
     conversations: [] as ConversationItem[],
     currentId: null as number | null,
     messages: [] as ChatMessage[],
@@ -58,7 +68,16 @@ export const useAiChatStore = defineStore("ai-chat", {
     error: ""
   }),
   actions: {
+    ensureOwner() {
+      const username = useUserStoreHook().username;
+      if (this.owner && this.owner !== username) {
+        // 账号切换：清空上一个账号的会话、消息和运行状态
+        this.$reset();
+      }
+      this.owner = username;
+    },
     async loadConversations() {
+      this.ensureOwner();
       this.loadingConversations = true;
       try {
         const result = await getConversations();
@@ -76,6 +95,7 @@ export const useAiChatStore = defineStore("ai-chat", {
       this.error = "";
     },
     async selectConversation(id: number) {
+      this.ensureOwner();
       if (this.running || this.currentId === id) return;
       this.currentId = id;
       this.messages = [];
@@ -91,10 +111,20 @@ export const useAiChatStore = defineStore("ai-chat", {
         this.messages = result.data.map(message => ({
           ...message,
           pending: false,
-          sources: message.parts?.sources ?? []
+          sources: message.parts?.sources ?? [],
+          tools: message.parts?.tools ?? []
         }));
       } catch (error) {
-        if (seq === messageLoadSeq) this.error = readableError(error);
+        if (seq !== messageLoadSeq) return;
+        const message = readableError(error);
+        if (message.includes("会话不存在")) {
+          this.currentId = null;
+          this.messages = [];
+          this.error = "会话不存在，已刷新会话列表";
+          await this.loadConversations();
+          return;
+        }
+        this.error = message;
       } finally {
         if (seq === messageLoadSeq) this.loadingMessages = false;
       }
@@ -168,6 +198,23 @@ export const useAiChatStore = defineStore("ai-chat", {
         }
       } else if (event.event === "citation") {
         assistant.sources = data.sources ?? [];
+      } else if (event.event === "tool.call") {
+        assistant.tools = assistant.tools ?? [];
+        assistant.tools.push({
+          tool_call_id: data.tool_call_id ?? "",
+          name: data.name ?? "",
+          args: data.args ?? {},
+          status: "running"
+        });
+      } else if (event.event === "tool.result") {
+        const tool = assistant.tools?.find(
+          item => item.tool_call_id === data.tool_call_id
+        );
+        if (tool) {
+          tool.status = data.status ?? "success";
+          tool.summary = data.summary;
+          tool.duration_ms = data.duration_ms;
+        }
       } else if (event.event === "usage") {
         assistant.usage = {
           tokens_in: data.tokens_in ?? 0,
@@ -183,6 +230,7 @@ export const useAiChatStore = defineStore("ai-chat", {
       }
     },
     async send(content: string, options: { regenerate?: boolean } = {}) {
+      this.ensureOwner();
       const text = content.trim();
       if (!text || this.running) return;
       this.error = "";
@@ -200,7 +248,8 @@ export const useAiChatStore = defineStore("ai-chat", {
         role: "assistant",
         content: "",
         status: "streaming",
-        pending: true
+        pending: true,
+        tools: []
       };
       this.messages.push(assistant);
       this.running = true;
@@ -224,8 +273,16 @@ export const useAiChatStore = defineStore("ai-chat", {
         await stream.done;
       } catch (error) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
-          this.error = readableError(error);
-          assistant.status = "error";
+          const message = readableError(error);
+          if (message.includes("会话不存在")) {
+            this.currentId = null;
+            this.messages = [];
+            this.error = "会话不存在，请新建会话";
+            await this.loadConversations();
+          } else {
+            this.error = message;
+            assistant.status = "error";
+          }
         }
       } finally {
         this.flushDelta();
@@ -296,7 +353,8 @@ export const useAiChatStore = defineStore("ai-chat", {
         this.messages = result.data.map(message => ({
           ...message,
           pending: false,
-          sources: message.parts?.sources ?? []
+          sources: message.parts?.sources ?? [],
+          tools: message.parts?.tools ?? []
         }));
       } catch {
         // 保留本地内容即可。

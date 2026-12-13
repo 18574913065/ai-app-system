@@ -282,3 +282,67 @@ async def test_ai_rate_limit_is_per_user(client: AsyncClient):
         "/api/ai/runs/not-found/cancel", headers=auth_headers(common)
     )
     assert other.status_code == 404
+
+
+@pytest.fixture
+def fake_sources(monkeypatch: pytest.MonkeyPatch):
+    async def search(session, query, top_k=None):
+        return [
+            {
+                "document_id": 1,
+                "chunk_id": 1,
+                "filename": "设备保养规范.txt",
+                "page": 1,
+                "snippet": "每 500 小时更换切削液滤芯",
+                "similarity": 0.9,
+            }
+        ]
+
+    monkeypatch.setattr("app.api.runs.search_knowledge", search)
+
+
+def fake_llm_reply(monkeypatch: pytest.MonkeyPatch, text: str):
+    async def stream(messages, **kwargs):
+        yield llm.LLMChunk(content=text)
+        yield llm.LLMChunk(finish_reason="stop", tokens_in=1, tokens_out=1)
+
+    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+
+
+async def test_citation_is_hidden_when_answer_does_not_reference_sources(
+    client: AsyncClient, fake_sources, monkeypatch: pytest.MonkeyPatch
+):
+    fake_llm_reply(monkeypatch, "工单 WO-1 当前是草稿状态。")
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "查询一下工单"})
+
+    assert all(event["event"] != "citation" for event in events)
+    messages = await client.get(
+        f"/api/ai/conversations/{events[0]['data']['conversation_id']}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in messages.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["parts"] is None
+
+
+async def test_citation_is_emitted_when_answer_references_sources(
+    client: AsyncClient, fake_sources, monkeypatch: pytest.MonkeyPatch
+):
+    fake_llm_reply(monkeypatch, "每 500 小时更换切削液滤芯[1]。")
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "多久换滤芯？"})
+
+    citation = next(
+        event for event in events if event["event"] == "citation"
+    )
+    assert len(citation["data"]["sources"]) == 1
+    messages = await client.get(
+        f"/api/ai/conversations/{events[0]['data']['conversation_id']}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in messages.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["parts"]["sources"][0]["filename"] == "设备保养规范.txt"

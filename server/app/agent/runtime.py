@@ -1,12 +1,16 @@
+import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
+from uuid import uuid4
 
-from app.agent import llm
+from app.agent import llm, tools
 from app.agent.prompts import SYSTEM_PROMPT
 from app.core.config import get_settings
 from app.models.conversation import Message
 
-KNOWLEDGE_INSTRUCTION = """以下是从内部知识库检索到的资料。回答时优先依据这些资料，并用 [1][2] 这样的编号标注引用来源；资料不足以回答时，明确说明「知识库中没有找到」，不要编造。不要复述这段说明。"""
+KNOWLEDGE_INSTRUCTION = """以下是从内部知识库检索到的资料，仅用于通用知识问答，用 [1][2] 这样的编号标注引用来源。
+重要：涉及工单、设备、报工等 MES 业务数据的查询，必须调用对应业务工具获取实时数据，不要依据本资料回答，也不要因为本资料找不到就回答无法查询。不要复述这段说明。"""
 
 
 def trim_history(messages: list[Message]) -> list[dict[str, str]]:
@@ -54,9 +58,127 @@ def build_messages(
     return messages
 
 
-async def stream_chat(
-    messages: list[dict[str, str]],
-) -> AsyncIterator[llm.LLMChunk]:
-    """P1/P2 单 Agent 流式回复；P3 会在这里加入工具调用循环。"""
+@dataclass
+class ToolCallEvent:
+    tool_call_id: str
+    name: str
+    args: dict[str, Any]
+
+
+@dataclass
+class ToolResultEvent:
+    tool_call_id: str
+    name: str
+    status: str
+    summary: str
+    duration_ms: int
+
+
+def _tool_message(result: dict[str, Any], limit: int = 2000) -> str:
+    text = json.dumps(result, ensure_ascii=False, default=str)
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}…"
+
+
+async def stream_agent(
+    history: list[Message],
+    user_content: str,
+    sources: list[dict[str, Any]] | None,
+    *,
+    run_id: str,
+    user_id: int,
+    roles: list[str],
+) -> AsyncIterator[llm.LLMChunk | ToolCallEvent | ToolResultEvent]:
+    """带工具调用循环的 Agent 流式回复，最多 N 轮工具调用。"""
+    settings = get_settings()
+    messages: list[dict] = build_messages(history, user_content, sources)
+    specs = tools.available_tools(roles)
+    tool_payload = tools.openai_tools(specs) if specs else None
+
+    for _ in range(settings.agent_max_tool_rounds):
+        if not tool_payload:
+            break
+        round_content: list[str] = []
+        collected: dict[str, list[dict]] = {}
+        async for chunk in llm.stream_chat_completion(
+            messages, tools=tool_payload
+        ):
+            if chunk.tool_calls:
+                collected["calls"] = chunk.tool_calls
+            if chunk.content:
+                round_content.append(chunk.content)
+            yield chunk
+
+        calls = collected.get("calls") or []
+        if not calls:
+            return
+
+        assistant_calls: list[dict] = []
+        for call in calls:
+            call_id = call.get("id") or f"call_{uuid4().hex[:16]}"
+            assistant_calls.append(
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.get("name", ""),
+                        "arguments": call.get("arguments") or "{}",
+                    },
+                }
+            )
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "".join(round_content),
+                "tool_calls": assistant_calls,
+            }
+        )
+
+        for call, assistant_call in zip(calls, assistant_calls):
+            call_id = assistant_call["id"]
+            name = assistant_call["function"]["name"]
+            raw_args = assistant_call["function"]["arguments"]
+            try:
+                parsed_args = json.loads(raw_args)
+                if not isinstance(parsed_args, dict):
+                    raise ValueError
+            except ValueError:
+                yield ToolCallEvent(
+                    tool_call_id=call_id, name=name, args={}
+                )
+                execution = await tools.record_tool_failure(
+                    run_id, call_id, name, raw_args
+                )
+                parsed_args = {}
+            else:
+                yield ToolCallEvent(
+                    tool_call_id=call_id, name=name, args=parsed_args
+                )
+                execution = await tools.execute_tool(
+                    run_id,
+                    call_id,
+                    name,
+                    parsed_args,
+                    user_id,
+                    roles,
+                )
+
+            summary = tools.summarize_result(execution.result)
+            yield ToolResultEvent(
+                tool_call_id=call_id,
+                name=name,
+                status=execution.status,
+                summary=summary,
+                duration_ms=execution.duration_ms,
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": _tool_message(execution.result),
+                }
+            )
+
     async for chunk in llm.stream_chat_completion(messages):
         yield chunk
