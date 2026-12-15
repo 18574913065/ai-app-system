@@ -8,7 +8,6 @@ import {
 } from "element-plus";
 import dayjs from "dayjs";
 import {
-  createProductionLog,
   createWorkOrder,
   deleteWorkOrder,
   getEquipments,
@@ -26,7 +25,6 @@ import {
   type WorkOrderStatus
 } from "@/api/ai";
 import { useRenderIcon } from "@/components/ReIcon/src/hooks";
-import { useUserStoreHook } from "@/store/modules/user";
 
 import Plus from "~icons/ri/add-line";
 import Search from "~icons/ri/search-line";
@@ -88,13 +86,6 @@ const historyLabels: Record<string, string> = {
   "work_order.assign": "指派负责人",
   "work_order.production_log": "生产报工"
 };
-
-// ── 权限 ──────────────────────────────────────────────────────────────────────
-
-const userStore = useUserStoreHook();
-const isAdmin = computed(() =>
-  (userStore.roles as string[])?.includes("admin")
-);
 
 // ── 工单列表 ──────────────────────────────────────────────────────────────────
 
@@ -220,11 +211,6 @@ const nextAction = computed(() =>
   detail.value ? nextStatusMap[detail.value.status] : null
 );
 
-const canReport = computed(() => {
-  if (!detail.value) return false;
-  return isAdmin.value || userStore.username === detail.value.assignee_name;
-});
-
 async function openDetail(row: WorkOrderItem) {
   detailVisible.value = true;
   detail.value = row;
@@ -252,17 +238,26 @@ async function loadDetail(id: number) {
 async function advanceStatus() {
   if (!detail.value || !nextAction.value) return;
   const { status, label } = nextAction.value;
+  // 完工前累计报工不足工单数量时，必须显式确认差异；后端会强制校验 confirm_short。
+  const shortQty =
+    status === "completed" && totalLogQty.value < Number(detail.value.quantity);
+  const message = shortQty
+    ? `工单 ${detail.value.work_order_no} 累计报工 ${totalLogQty.value} / ${formatQuantity(detail.value)}，未达工单数量。确认仍要${label}？`
+    : `确认将工单 ${detail.value.work_order_no} ${label}？`;
   try {
-    await ElMessageBox.confirm(
-      `确认将工单 ${detail.value.work_order_no} ${label}？`,
-      `${label}工单`,
-      { type: "warning", confirmButtonText: label, cancelButtonText: "取消" }
-    );
+    await ElMessageBox.confirm(message, `${label}工单`, {
+      type: shortQty ? "error" : "warning",
+      confirmButtonText: label,
+      cancelButtonText: "取消"
+    });
   } catch {
     return;
   }
   try {
-    await updateWorkOrder(detail.value.id, { status });
+    await updateWorkOrder(detail.value.id, {
+      status,
+      ...(shortQty ? { confirm_short: true } : {})
+    });
     ElMessage.success(`已${label}`);
     await loadOrders(true);
     if (detail.value) await loadDetail(detail.value.id);
@@ -460,46 +455,9 @@ async function submitForm() {
   }
 }
 
-// ── 生产报工 ──────────────────────────────────────────────────────────────────
+// ── 累计完工 ──────────────────────────────────────────────────────────────────
 
 const totalLogQty = ref<number>(0);
-const logFormVisible = ref(false);
-const logFormRef = ref<FormInstance>();
-const logFormSubmitting = ref(false);
-const logForm = reactive({ quantity: 1, remark: "" });
-const logRules: FormRules = {
-  quantity: [{ required: true, message: "请输入报工数量", trigger: "blur" }]
-};
-
-function openLogForm() {
-  logForm.quantity = 1;
-  logForm.remark = "";
-  logFormVisible.value = true;
-}
-
-async function submitLog() {
-  if (!logFormRef.value || !detail.value) return;
-  try {
-    await logFormRef.value.validate();
-  } catch {
-    return;
-  }
-  logFormSubmitting.value = true;
-  try {
-    await createProductionLog(detail.value.id, {
-      quantity: logForm.quantity,
-      remark: logForm.remark.trim()
-    });
-    ElMessage.success("报工成功");
-    logFormVisible.value = false;
-    await loadDetail(detail.value.id);
-    await loadOrders(true);
-  } catch (error) {
-    ElMessage.error(readableError(error));
-  } finally {
-    logFormSubmitting.value = false;
-  }
-}
 
 onMounted(() => {
   void loadOrders();
@@ -741,18 +699,6 @@ onMounted(() => {
             >
               编辑
             </el-button>
-            <el-button
-              v-if="detail.status === 'in_progress' && canReport"
-              @click="openLogForm"
-            >
-              报工
-            </el-button>
-          </div>
-          <div
-            v-else-if="detail.status === 'in_progress' && canReport"
-            class="detail-actions"
-          >
-            <el-button @click="openLogForm">报工</el-button>
           </div>
 
           <el-descriptions :column="1" border class="detail-desc">
@@ -932,43 +878,6 @@ onMounted(() => {
         </el-button>
         <el-button type="primary" :loading="formSubmitting" @click="submitForm">
           保存
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <!-- ── 报工表单 ── -->
-    <el-dialog v-model="logFormVisible" title="生产报工" width="400px">
-      <el-form
-        ref="logFormRef"
-        :model="logForm"
-        :rules="logRules"
-        label-width="80px"
-      >
-        <el-form-item label="报工数量" prop="quantity">
-          <el-input-number
-            v-model="logForm.quantity"
-            :min="0.01"
-            :precision="2"
-            :step="1"
-          />
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="logForm.remark" type="textarea" :rows="2" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button
-          :disabled="logFormSubmitting"
-          @click="logFormVisible = false"
-        >
-          取消
-        </el-button>
-        <el-button
-          type="primary"
-          :loading="logFormSubmitting"
-          @click="submitLog"
-        >
-          提交
         </el-button>
       </template>
     </el-dialog>

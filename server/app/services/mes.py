@@ -405,6 +405,7 @@ async def update_work_order(
 ) -> MesWorkOrder:
     data = payload.model_dump(exclude_unset=True)
     new_status = data.pop("status", None)
+    confirm_short = bool(data.pop("confirm_short", False))
     now = utc_now()
 
     if order.status == "closed" and data:
@@ -437,6 +438,19 @@ async def update_work_order(
                 raise WorkOrderConflictError(
                     f"关联设备 {eq.equipment_no}（{eq.name}）正在维护中，"
                     f"不允许{ '下达' if new_status == 'released' else '开工' }"
+                )
+        if new_status == "completed" and not confirm_short:
+            target_quantity = data.get("quantity") or order.quantity
+            logged = await session.scalar(
+                select(func.sum(MesProductionLog.quantity)).where(
+                    MesProductionLog.work_order_id == order.id
+                )
+            )
+            logged = logged or Decimal("0")
+            if logged < target_quantity:
+                raise WorkOrderConflictError(
+                    f"累计报工 {logged} / {target_quantity}，未达工单数量；"
+                    f"请先报工，或显式确认差异后完工"
                 )
         order.status = new_status
         if new_status == "in_progress" and order.actual_start is None:
@@ -824,6 +838,17 @@ async def create_production_log(
 ) -> MesProductionLog:
     if order.status != "in_progress":
         raise WorkOrderValidationError("只有生产中的工单才能报工")
+    logged = await session.scalar(
+        select(func.sum(MesProductionLog.quantity)).where(
+            MesProductionLog.work_order_id == order.id
+        )
+    )
+    logged = logged or Decimal("0")
+    if logged + payload.quantity > order.quantity:
+        raise WorkOrderValidationError(
+            f"报工超出工单数量：已报 {logged}，本次 {payload.quantity}，"
+            f"工单数量 {order.quantity}"
+        )
     log = MesProductionLog(
         work_order_id=order.id,
         work_order_no=order.work_order_no,

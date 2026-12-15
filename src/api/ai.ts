@@ -103,6 +103,8 @@ export interface WorkOrderPayload {
   equipment_id?: number | null;
   remark?: string;
   status?: WorkOrderStatus;
+  /** 完工时累计报工未达工单数量，需显式传 true 才放行 */
+  confirm_short?: boolean;
 }
 
 export interface WorkOrderHistoryItem {

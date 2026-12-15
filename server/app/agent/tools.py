@@ -117,6 +117,8 @@ async def _update_handler(
     session: AsyncSession, user: User, args: dict[str, Any]
 ) -> dict:
     data = dict(args)
+    # 完工差异确认只能由前端人工操作传入，AI 工具不允许绕过报工校验
+    data.pop("confirm_short", None)
     work_order_no = str(data.pop("work_order_no", "")).strip()
     if not work_order_no:
         raise mes_service.WorkOrderValidationError("缺少 work_order_no")

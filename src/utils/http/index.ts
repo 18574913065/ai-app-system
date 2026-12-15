@@ -143,6 +143,19 @@ class PureHttp {
       (error: PureHttpError) => {
         const $error = error;
         $error.isCancelRequest = Axios.isCancel($error);
+        // 后端错误统一返回 { detail: "..." }，透传到 message，
+        // 否则前端只能拿到 axios 的 "Request failed with status code 400"。
+        // 注意 FastAPI 校验错误时 detail 是数组，这里只处理字符串。
+        const body = $error.response?.data as
+          | { detail?: unknown; message?: unknown }
+          | undefined;
+        const detail =
+          typeof body?.detail === "string" && body.detail
+            ? body.detail
+            : typeof body?.message === "string" && body.message
+              ? body.message
+              : "";
+        if (detail) $error.message = detail;
         // 所有的响应异常 区分来源为取消请求/非取消请求
         return Promise.reject($error);
       }

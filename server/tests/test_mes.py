@@ -97,12 +97,32 @@ async def test_status_transitions_and_invalid_jump(client: AsyncClient):
     )
     assert invalid.status_code == 409
 
-    for status in ["released", "in_progress", "completed", "closed"]:
+    for status in ["released", "in_progress"]:
         response = await client.patch(
             url, headers=auth_headers(tokens), json={"status": status}
         )
         assert response.status_code == 200, response.text
         assert response.json()["data"]["status"] == status
+
+    # 未报工完工会被拦住，必须显式确认差异
+    short = await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "completed"}
+    )
+    assert short.status_code == 409
+
+    response = await client.patch(
+        url,
+        headers=auth_headers(tokens),
+        json={"status": "completed", "confirm_short": True},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "completed"
+
+    response = await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "closed"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "closed"
 
     closed = response.json()["data"]
     assert closed["actual_start"] is not None
@@ -271,6 +291,60 @@ async def test_create_production_log(client: AsyncClient):
     log = response.json()["data"]
     assert float(log["quantity"]) == 5.0
     assert log["work_order_no"] == order["work_order_no"]
+
+
+async def test_production_log_cannot_exceed_order_quantity(client: AsyncClient):
+    tokens = await login(client)
+    order = (await create_order(client, tokens)).json()["data"]
+    url = f"/api/ai/mes/work-orders/{order['id']}"
+
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "released"}
+    )
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "in_progress"}
+    )
+
+    first = await client.post(
+        f"{url}/logs", headers=auth_headers(tokens), json={"quantity": 6}
+    )
+    assert first.status_code == 201
+
+    # 6 + 5 > 10，超出工单数量
+    overflow = await client.post(
+        f"{url}/logs", headers=auth_headers(tokens), json={"quantity": 5}
+    )
+    assert overflow.status_code == 400
+
+    # 补齐到 10 允许
+    rest = await client.post(
+        f"{url}/logs", headers=auth_headers(tokens), json={"quantity": 4}
+    )
+    assert rest.status_code == 201
+
+
+async def test_complete_after_full_reporting_needs_no_confirmation(
+    client: AsyncClient,
+):
+    tokens = await login(client)
+    order = (await create_order(client, tokens)).json()["data"]
+    url = f"/api/ai/mes/work-orders/{order['id']}"
+
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "released"}
+    )
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "in_progress"}
+    )
+    await client.post(
+        f"{url}/logs", headers=auth_headers(tokens), json={"quantity": 10}
+    )
+
+    response = await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "completed"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "completed"
 
 
 async def test_cannot_create_log_for_non_in_progress_order(client: AsyncClient):

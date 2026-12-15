@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import type { InputInstance } from "element-plus";
 import Send from "~icons/ri/send-plane-2-line";
 import Stop from "~icons/ri/stop-circle-line";
 
@@ -16,12 +17,23 @@ const emit = defineEmits<{
 }>();
 
 const text = ref("");
+const inputRef = ref<InputInstance>();
+
+function focus() {
+  inputRef.value?.focus();
+}
 
 function submit() {
   const value = text.value.trim();
   if (!value || props.running || props.disabled) return;
   emit("send", value);
   text.value = "";
+  focus();
+}
+
+function handleStop() {
+  emit("stop");
+  focus();
 }
 
 function onKeydown(event: KeyboardEvent) {
@@ -40,12 +52,13 @@ function fillText(value: string) {
   text.value = value;
 }
 
-defineExpose({ fillText });
+defineExpose({ fillText, focus });
 </script>
 
 <template>
   <div class="chat-input">
     <el-input
+      ref="inputRef"
       v-model="text"
       type="textarea"
       :rows="3"
@@ -64,7 +77,7 @@ defineExpose({ fillText });
           type="danger"
           plain
           :icon="Stop"
-          @click="emit('stop')"
+          @click="handleStop"
         >
           停止生成
         </el-button>

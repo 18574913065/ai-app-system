@@ -1,3 +1,4 @@
+import { reactive } from "vue";
 import { defineStore } from "pinia";
 import {
   cancelRun,
@@ -243,14 +244,16 @@ export const useAiChatStore = defineStore("ai-chat", {
           pending: true
         });
       }
-      const assistant: ChatMessage = {
+      // 必须用 reactive 包装：后续 flushTarget.content += 、status、tools 等写入
+      // 都要走 Proxy 才会触发更新；若直接持有原始对象，增量会攒到收尾一次性渲染。
+      const assistant = reactive<ChatMessage>({
         id: `local-assistant-${Date.now()}`,
         role: "assistant",
         content: "",
         status: "streaming",
         pending: true,
         tools: []
-      };
+      });
       this.messages.push(assistant);
       this.running = true;
       this.runId = "";

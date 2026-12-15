@@ -127,6 +127,9 @@ class WorkOrderUpdate(BaseModel):
     equipment_id: int | None = Field(default=None, ge=1)
     remark: str | None = Field(default=None, max_length=1000)
     status: Status | None = None
+    # 完工时累计报工未达工单数量，需显式置 True 才放行；
+    # 后端强制校验，避免绕过前端确认（含 AI 工具调用）。
+    confirm_short: bool = False
 
     @field_validator("product_code", "product_name", "unit")
     @classmethod

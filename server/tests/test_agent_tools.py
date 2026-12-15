@@ -7,7 +7,9 @@ from sqlalchemy import select
 from app.agent import llm, tools
 from app.db.session import SessionLocal
 from app.models.mes import ToolCall
+from app.models.user import User
 from tests.conftest import auth_headers, login
+from tests.test_mes import create_order, user_id_by_name
 
 
 def test_tool_registry_respects_roles():
@@ -77,6 +79,38 @@ async def collect_events(
         elif line.startswith("data: "):
             data_lines.append(line.removeprefix("data: "))
     return events
+
+
+async def test_ai_update_tool_cannot_bypass_short_completion(client: AsyncClient):
+    tokens = await login(client)
+    order = (await create_order(client, tokens)).json()["data"]
+    url = f"/api/ai/mes/work-orders/{order['id']}"
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "released"}
+    )
+    await client.patch(
+        url, headers=auth_headers(tokens), json={"status": "in_progress"}
+    )
+
+    admin_id = await user_id_by_name("admin")
+    spec = tools.TOOL_REGISTRY["mes_work_order_update"]
+    async with SessionLocal() as session:
+        admin = await session.get(User, admin_id)
+        # AI 工具参数里即使塞了 confirm_short 也必须被忽略，完工仍被报工校验拦住
+        with pytest.raises(Exception) as excinfo:
+            await spec.handler(
+                session,
+                admin,
+                {
+                    "work_order_no": order["work_order_no"],
+                    "status": "completed",
+                    "confirm_short": True,
+                },
+            )
+    assert "未达工单数量" in str(excinfo.value)
+
+    detail = await client.get(url, headers=auth_headers(tokens))
+    assert detail.json()["data"]["status"] == "in_progress"
 
 
 async def test_tool_loop_emits_events_and_persists(

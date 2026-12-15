@@ -25,6 +25,7 @@ const stickToBottom = ref(true);
 
 function fillExample(text: string) {
   chatInputRef.value?.fillText(text);
+  chatInputRef.value?.focus();
 }
 
 const currentTitle = computed(() => {
@@ -74,14 +75,22 @@ function syncUrl(id: number | null) {
 }
 
 async function handleSelect(id: number) {
+  // 先聚焦再拉历史消息，避免用户点完会话要等接口回来才有光标
+  chatInputRef.value?.focus();
   await store.selectConversation(id);
   await nextTick();
   scrollToBottom(true);
 }
 
+function handleRetry() {
+  void store.regenerate();
+  chatInputRef.value?.focus();
+}
+
 function handleCreate() {
   store.startNewChat();
   syncUrl(null);
+  chatInputRef.value?.focus();
 }
 
 function handleRename(id: number, title: string) {
@@ -123,6 +132,9 @@ onMounted(async () => {
     syncUrl(queryId);
   } else if (store.currentId) {
     syncUrl(store.currentId);
+    // 组件重新挂载时 store 里仍保留会话和消息，需补一次滚动到底部。
+    await nextTick();
+    scrollToBottom(true);
   } else {
     scrollToBottom(true);
   }
@@ -196,7 +208,7 @@ onBeforeUnmount(() => {
             v-for="message in store.messages"
             :key="message.id"
             :message="message"
-            @retry="store.regenerate()"
+            @retry="handleRetry"
           />
         </template>
       </div>
