@@ -1,5 +1,4 @@
 import asyncio
-import json
 import os
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -23,15 +22,8 @@ os.environ["SSE_HEARTBEAT_SECONDS"] = "0.02"
 os.environ["DEEPSEEK_API_KEY"] = "test-key"
 
 from app.agent import graph as agent_graph  # noqa: E402
-from app.agent import llm  # noqa: E402
 from app.core.rate_limit import ai_rate_limiter, login_rate_limiter  # noqa: E402
 from app.main import app  # noqa: E402
-
-
-@pytest.fixture
-def engine() -> str:
-    """当前测试运行的智能体引擎：由 AGENT_ENGINE 环境变量决定。"""
-    return os.environ.get("AGENT_ENGINE", "graph")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -63,7 +55,7 @@ def has_tool_message(messages: list[Any]) -> bool:
 
 
 class FakeChatModel(BaseChatModel):
-    """两套引擎共用的假模型：旧链路走流式函数，新链路走 LangGraph 聊天模型。"""
+    """LangGraph 链路的假模型：可脚本化返回文本、工具调用、usage 或异常。"""
 
     pieces: tuple[str, ...] = ()
     usage: tuple[int, int] | None = None
@@ -86,7 +78,7 @@ class FakeChatModel(BaseChatModel):
         if self.check:
             self.check(messages)
         if self.error:
-            raise llm.LLMConfigError("未配置")
+            raise agent_graph.LLMConfigError("未配置")
         if self._want_tool_calls(messages):
             return ChatResult(
                 generations=[
@@ -106,7 +98,7 @@ class FakeChatModel(BaseChatModel):
         if self.check:
             self.check(messages)
         if self.error:
-            raise llm.LLMConfigError("未配置")
+            raise agent_graph.LLMConfigError("未配置")
         if self._want_tool_calls(messages):
             yield ChatGenerationChunk(
                 message=AIMessageChunk(content="", tool_calls=self.tool_calls)
@@ -157,7 +149,7 @@ def use_fake_llm(
     tool_calls: list[dict[str, Any]] | None = None,
     check: Callable[[list[Any]], None] | None = None,
 ) -> FakeChatModel:
-    """同时替换旧链路流式函数与 LangGraph 模型，保证两套引擎测试行为一致。"""
+    """替换 LangGraph 聊天模型，驱动流式问答与工具调用测试。"""
     model = FakeChatModel(
         pieces=pieces,
         usage=usage,
@@ -168,38 +160,6 @@ def use_fake_llm(
         check=check,
     )
 
-    async def stream(messages, **kwargs):
-        if check:
-            check(messages)
-        if error:
-            raise llm.LLMConfigError("未配置")
-        if tool_calls and not has_tool_message(messages):
-            yield llm.LLMChunk(
-                finish_reason="tool_calls",
-                tool_calls=[
-                    {
-                        "id": call["id"],
-                        "name": call["name"],
-                        "arguments": json.dumps(
-                            call.get("args") or {}, ensure_ascii=False
-                        ),
-                    }
-                    for call in tool_calls
-                ],
-            )
-            return
-        for piece in pieces:
-            if delay:
-                await asyncio.sleep(delay)
-            yield llm.LLMChunk(content=piece)
-        if usage:
-            yield llm.LLMChunk(
-                finish_reason="stop", tokens_in=usage[0], tokens_out=usage[1]
-            )
-        else:
-            yield llm.LLMChunk(finish_reason="stop")
-
-    monkeypatch.setattr(llm, "stream_chat_completion", stream)
     monkeypatch.setattr(agent_graph, "chat_model", lambda _model=None: model)
     return model
 

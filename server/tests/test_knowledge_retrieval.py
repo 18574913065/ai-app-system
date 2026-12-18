@@ -1,7 +1,5 @@
-import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.core.config import get_settings
 from app.knowledge import retrieval, search
 
 
@@ -39,33 +37,8 @@ def test_reciprocal_rank_fusion_orders_by_rank_consensus():
     assert [item.node.metadata["chunk_id"] for item in fused] == [2, 1, 3]
 
 
-async def test_fusion_skips_non_postgres(monkeypatch: pytest.MonkeyPatch):
+async def test_fusion_skips_non_postgres():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with async_sessionmaker(engine)() as session:
         assert await search.search_knowledge_fusion(session, "切削液") == []
         assert await search.search_knowledge(session, "切削液") == []
-
-
-async def test_search_knowledge_switches_engine(monkeypatch: pytest.MonkeyPatch):
-    calls: list[str] = []
-
-    async def fake_fusion(session, query, top_k=None):
-        calls.append("fusion")
-        return []
-
-    async def fake_vector(session, query, top_k=None):
-        calls.append("vector")
-        return []
-
-    monkeypatch.setattr(search, "search_knowledge_fusion", fake_fusion)
-    monkeypatch.setattr(search, "search_knowledge_vector", fake_vector)
-
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    settings = get_settings()
-    async with async_sessionmaker(engine)() as session:
-        monkeypatch.setattr(settings, "retrieval_engine", "legacy")
-        await search.search_knowledge(session, "q")
-        monkeypatch.setattr(settings, "retrieval_engine", "fusion")
-        await search.search_knowledge(session, "q")
-
-    assert calls == ["vector", "fusion"]

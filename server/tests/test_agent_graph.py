@@ -2,7 +2,7 @@ from typing import Any
 
 import pytest
 
-from app.agent import graph, llm, runtime, tools
+from app.agent import graph, tools
 from app.models.conversation import Message
 
 ADMIN_SPECS = tools.available_tools(["admin"])
@@ -117,11 +117,11 @@ async def test_stream_agent_graph_maps_events(monkeypatch: pytest.MonkeyPatch):
     items = await _collect(monkeypatch, events)
     graph.get_settings.cache_clear()
 
-    assert isinstance(items[0], runtime.ToolCallEvent)
+    assert isinstance(items[0], graph.ToolCallEvent)
     assert items[0].args == {"status": "completed"}
-    assert isinstance(items[1], runtime.ToolResultEvent)
+    assert isinstance(items[1], graph.ToolResultEvent)
     assert items[1].duration_ms == 3
-    chunks = [item for item in items if isinstance(item, llm.LLMChunk)]
+    chunks = [item for item in items if isinstance(item, graph.LLMChunk)]
     assert [chunk.content for chunk in chunks if chunk.content] == ["共 2 条"]
     # 路由节点的 token 不外泄，只保留 usage
     assert chunks[-1].content is None
@@ -131,7 +131,7 @@ async def test_stream_agent_graph_maps_events(monkeypatch: pytest.MonkeyPatch):
 async def test_stream_agent_graph_requires_api_key(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "")
     graph.get_settings.cache_clear()
-    with pytest.raises(llm.LLMConfigError):
+    with pytest.raises(graph.LLMConfigError):
         async for _ in graph.stream_agent_graph(
             [], "你好", None, run_id="run_2", user_id=1, roles=["admin"]
         ):
@@ -229,10 +229,10 @@ async def test_graph_runs_tool_loop_with_real_state_graph(
     }
     assert executed == ["mes_work_order_query"]
     tool_calls = [
-        item for item in items if isinstance(item, runtime.ToolCallEvent)
+        item for item in items if isinstance(item, graph.ToolCallEvent)
     ]
     tool_results = [
-        item for item in items if isinstance(item, runtime.ToolResultEvent)
+        item for item in items if isinstance(item, graph.ToolResultEvent)
     ]
     assert tool_calls[0].tool_call_id == "call_1"
     assert tool_results[0].status == "success"

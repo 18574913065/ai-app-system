@@ -13,7 +13,6 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import graph as agent_graph
-from app.agent import llm, runtime
 from app.core.config import get_settings
 from app.core.deps import CurrentUser
 from app.core.rate_limit import ai_rate_limiter
@@ -39,8 +38,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/ai", tags=["AI 对话"])
 
 ERROR_CODES = {
-    llm.LLMConfigError: ("LLM_NOT_CONFIGURED", "服务端未配置 DEEPSEEK_API_KEY"),
-    llm.LLMRequestError: ("LLM_REQUEST_FAILED", "模型服务暂时不可用，请稍后重试"),
+    agent_graph.LLMConfigError: ("LLM_NOT_CONFIGURED", "服务端未配置 DEEPSEEK_API_KEY"),
+    agent_graph.LLMRequestError: ("LLM_REQUEST_FAILED", "模型服务暂时不可用，请稍后重试"),
     TimeoutError: ("RUN_TIMEOUT", "生成超时，请重试"),
 }
 
@@ -197,9 +196,9 @@ def make_producer(
         try:
             async with asyncio.timeout(timeout_seconds):
                 async for item in stream:
-                    if isinstance(item, llm.LLMChunk):
+                    if isinstance(item, agent_graph.LLMChunk):
                         await queue.put(("chunk", item))
-                    elif isinstance(item, runtime.ToolCallEvent):
+                    elif isinstance(item, agent_graph.ToolCallEvent):
                         await queue.put(("tool_call", item))
                     elif isinstance(item, agent_graph.ToolConfirmEvent):
                         await queue.put(("tool_confirm", item))
@@ -291,7 +290,7 @@ async def stream_sse(
 
             kind, value = get_task.result()
             if kind == "chunk":
-                chunk: llm.LLMChunk = value
+                chunk: agent_graph.LLMChunk = value
                 if chunk.reasoning:
                     yield sse("reasoning.delta", {"delta": chunk.reasoning})
                 if chunk.content:
@@ -308,7 +307,7 @@ async def stream_sse(
                         {"tokens_in": tokens_in, "tokens_out": tokens_out},
                     )
             elif kind == "tool_call":
-                event: runtime.ToolCallEvent = value
+                event: agent_graph.ToolCallEvent = value
                 last_heartbeat = time.monotonic()
                 existing = next(
                     (
@@ -344,7 +343,7 @@ async def stream_sse(
                     },
                 )
             elif kind == "tool_result":
-                event: runtime.ToolResultEvent = value
+                event: agent_graph.ToolResultEvent = value
                 last_heartbeat = time.monotonic()
                 for part in tool_parts:
                     if part["tool_call_id"] == event.tool_call_id:
@@ -418,7 +417,7 @@ async def stream_sse(
                 code, message = error_payload(exc)
                 status, finish_reason = "error", "error"
                 error_message = f"{code}: {message}"
-                if not isinstance(exc, (llm.LLMConfigError, TimeoutError)):
+                if not isinstance(exc, (agent_graph.LLMConfigError, TimeoutError)):
                     logger.exception("生成失败", exc_info=exc)
                 yield sse("run.error", {"code": code, "message": message})
                 break
@@ -473,14 +472,9 @@ async def stream_run(
         logger.exception("知识库检索失败", extra={"run_id": run_id})
     handle = await run_registry.register(run_id, user.id)
     user_roles = list(user.roles or [])
-    stream_factory = (
-        agent_graph.stream_agent_graph
-        if settings.agent_engine == "graph"
-        else runtime.stream_agent
-    )
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
     producer = make_producer(
-        stream_factory(
+        agent_graph.stream_agent_graph(
             history,
             content,
             sources,

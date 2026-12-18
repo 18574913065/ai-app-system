@@ -8,7 +8,7 @@ import pytest_asyncio
 import uvicorn
 from httpx import AsyncClient
 
-from app.agent import llm, tools
+from app.agent import graph, tools
 from app.main import app
 from app.services.runs import run_registry
 from tests.conftest import (
@@ -355,29 +355,25 @@ async def test_citation_is_emitted_when_answer_references_sources(
 async def test_graph_engine_keeps_sse_contract(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ):
-    from app.agent import runtime
-    from app.core.config import get_settings
-
     async def fake_graph(history, content, sources, *, run_id, user_id, roles):
-        yield runtime.ToolCallEvent(
+        yield graph.ToolCallEvent(
             tool_call_id="call_1",
             name="mes_equipment_query",
             args={"status": "idle"},
         )
-        yield runtime.ToolResultEvent(
+        yield graph.ToolResultEvent(
             tool_call_id="call_1",
             name="mes_equipment_query",
             status="success",
             summary="1 台",
             duration_ms=6,
         )
-        yield llm.LLMChunk(content="空闲设备共 1 台")
-        yield llm.LLMChunk(finish_reason="stop", tokens_in=9, tokens_out=4)
+        yield graph.LLMChunk(content="空闲设备共 1 台")
+        yield graph.LLMChunk(finish_reason="stop", tokens_in=9, tokens_out=4)
 
     monkeypatch.setattr(
         "app.api.runs.agent_graph.stream_agent_graph", fake_graph
     )
-    monkeypatch.setattr(get_settings(), "agent_engine", "graph")
 
     tokens = await login(client)
     events = await collect_stream(client, tokens, {"content": "有哪些设备空闲"})
@@ -425,10 +421,8 @@ def patch_write_execute(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 
 
 async def test_write_tool_pauses_and_reject_does_not_execute(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, engine: str
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ):
-    if engine != "graph":
-        pytest.skip("写操作确认仅 graph 引擎支持")
     calls = patch_write_execute(monkeypatch)
     use_fake_llm(
         monkeypatch,
@@ -487,10 +481,8 @@ async def test_write_tool_pauses_and_reject_does_not_execute(
 
 
 async def test_write_tool_pauses_and_accept_executes_once(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, engine: str
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ):
-    if engine != "graph":
-        pytest.skip("写操作确认仅 graph 引擎支持")
     calls = patch_write_execute(monkeypatch)
     use_fake_llm(
         monkeypatch,

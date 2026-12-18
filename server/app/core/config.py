@@ -40,8 +40,6 @@ class Settings(BaseSettings):
     agent_max_tool_rounds: int = Field(default=3, ge=0, le=5)
     history_max_turns: int = Field(default=10, ge=1, le=50)
     history_max_chars: int = Field(default=6000, ge=500, le=100000)
-    # legacy=手写工具循环，graph=LangGraph 状态图；默认走新链路，可回退 legacy。
-    agent_engine: Literal["legacy", "graph"] = "graph"
     router_model: str = ""
     router_timeout_seconds: float = Field(default=8, gt=0, le=60)
 
@@ -68,8 +66,6 @@ class Settings(BaseSettings):
     knowledge_min_similarity: float = Field(default=0.25, ge=0, le=1)
     knowledge_chunk_size: int = Field(default=700, ge=200, le=2000)
     knowledge_chunk_overlap: int = Field(default=110, ge=0, le=500)
-    # legacy=纯向量召回，fusion=向量 + 关键词双路召回（RRF 融合）；默认走新链路。
-    retrieval_engine: Literal["legacy", "fusion"] = "fusion"
     knowledge_keyword_candidate_k: int = Field(default=20, ge=1, le=100)
     knowledge_rrf_k: int = Field(default=60, ge=1, le=200)
 
