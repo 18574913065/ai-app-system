@@ -389,7 +389,7 @@ server/
 - 工单写操作必须使用精确的 `work_order_no`，禁止按模糊关键词直接修改；`create` 前先 `query` 查重。
 - 检索上下文要求模型用 `[1][2]` 标注来源；无依据时明确说「知识库中没有找到」。
 - 历史消息按最近 10 轮或 6000 字符截断，避免上下文无限增长。
-- 默认模型 `deepseek-chat`，可通过 `DEEPSEEK_CHAT_MODEL` 切换；工具调用依赖其 function calling 能力，不使用 `deepseek-reasoner` 作为默认模型。
+- 默认模型 `deepseek-flash`（V4.1 Flash，请求固定 `thinking: disabled` 使用非思考模式），可通过 `DEEPSEEK_CHAT_MODEL` 切换；工具调用依赖其 function calling 能力。
 
 #### 选型备注：当前用什么、后续什么时候用 LangGraph
 
@@ -515,7 +515,7 @@ COMMON_PASSWORD=<初始化密码>
 
 DEEPSEEK_API_KEY=
 DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_CHAT_MODEL=deepseek-chat
+DEEPSEEK_CHAT_MODEL=deepseek-flash
 
 DASHSCOPE_API_KEY=
 EMBEDDING_MODEL=text-embedding-v3

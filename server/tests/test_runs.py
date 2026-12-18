@@ -314,7 +314,7 @@ async def test_citation_is_hidden_when_answer_does_not_reference_sources(
 ):
     fake_llm_reply(monkeypatch, "工单 WO-1 当前是草稿状态。")
     tokens = await login(client)
-    events = await collect_stream(client, tokens, {"content": "查询一下工单"})
+    events = await collect_stream(client, tokens, {"content": "请简单介绍一下"})
 
     assert all(event["event"] != "citation" for event in events)
     messages = await client.get(

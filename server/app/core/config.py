@@ -31,7 +31,7 @@ class Settings(BaseSettings):
 
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com"
-    deepseek_chat_model: str = "deepseek-chat"
+    deepseek_chat_model: str = "deepseek-flash"
     # 默认不让 httpx 读取系统代理；部署在必须走代理的网络时再开启。
     deepseek_trust_env: bool = False
     chat_temperature: float = Field(default=0.3, ge=0, le=2)

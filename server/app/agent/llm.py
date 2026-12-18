@@ -46,29 +46,47 @@ def _extract_chunk(payload: dict) -> tuple[LLMChunk, list[dict]]:
     return chunk, delta.get("tool_calls") or []
 
 
-async def stream_chat_completion(
+def build_chat_payload(
     messages: list[dict],
     *,
     model: str | None = None,
-    timeout: float | None = None,
     tools: list[dict] | None = None,
-) -> AsyncIterator[LLMChunk]:
-    """调用 DeepSeek（OpenAI 兼容）流式接口，统一产出 LLMChunk。"""
+    tool_choice: str | dict = "auto",
+) -> dict:
     settings = get_settings()
-    if not settings.deepseek_api_key:
-        raise LLMConfigError("服务端未配置 DEEPSEEK_API_KEY")
-
-    payload = {
+    payload: dict = {
         "model": model or settings.deepseek_chat_model,
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
         "temperature": settings.chat_temperature,
         "max_tokens": settings.chat_max_tokens,
+        # deepseek-flash 默认开启思考模式：思考模式下不支持 tool_choice=required，
+        # 且多轮工具调用必须回传 reasoning_content，这里固定使用非思考模式。
+        "thinking": {"type": "disabled"},
     }
     if tools:
         payload["tools"] = tools
-        payload["tool_choice"] = "auto"
+        payload["tool_choice"] = tool_choice or "auto"
+    return payload
+
+
+async def stream_chat_completion(
+    messages: list[dict],
+    *,
+    model: str | None = None,
+    timeout: float | None = None,
+    tools: list[dict] | None = None,
+    tool_choice: str | dict = "auto",
+) -> AsyncIterator[LLMChunk]:
+    """调用 DeepSeek（OpenAI 兼容）流式接口，统一产出 LLMChunk。"""
+    settings = get_settings()
+    if not settings.deepseek_api_key:
+        raise LLMConfigError("服务端未配置 DEEPSEEK_API_KEY")
+
+    payload = build_chat_payload(
+        messages, model=model, tools=tools, tool_choice=tool_choice
+    )
     url = f"{settings.deepseek_base_url.rstrip('/')}/chat/completions"
     headers = {
         "Authorization": f"Bearer {settings.deepseek_api_key}",
