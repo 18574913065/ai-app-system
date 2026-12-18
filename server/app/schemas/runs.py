@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -30,3 +32,7 @@ class CancelData(BaseModel):
 class CancelResponse(BaseModel):
     success: bool = True
     data: CancelData
+
+
+class ResumeRequest(BaseModel):
+    decision: Literal["accept", "reject"]

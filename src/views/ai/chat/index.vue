@@ -8,7 +8,7 @@ import {
   watch
 } from "vue";
 import { useRoute } from "vue-router";
-import { useAiChatStoreHook } from "@/store/modules/aiChat";
+import { useAiChatStoreHook, type ChatMessage } from "@/store/modules/aiChat";
 import ConversationList from "@/components/AiChat/ConversationList.vue";
 import MessageItem from "@/components/AiChat/MessageItem.vue";
 import ChatInput from "@/components/AiChat/ChatInput.vue";
@@ -104,6 +104,10 @@ function handleRemove(id: number) {
 function handleSend(content: string) {
   stickToBottom.value = true;
   void store.send(content);
+}
+
+function handleConfirm(message: ChatMessage, decision: "accept" | "reject") {
+  void store.resume(message, decision);
 }
 
 const lastContent = computed(
@@ -209,6 +213,7 @@ onBeforeUnmount(() => {
             :key="message.id"
             :message="message"
             @retry="handleRetry"
+            @confirm="decision => handleConfirm(message, decision)"
           />
         </template>
       </div>

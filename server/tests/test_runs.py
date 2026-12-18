@@ -8,10 +8,15 @@ import pytest_asyncio
 import uvicorn
 from httpx import AsyncClient
 
-from app.agent import llm
+from app.agent import llm, tools
 from app.main import app
 from app.services.runs import run_registry
-from tests.conftest import auth_headers, login
+from tests.conftest import (
+    auth_headers,
+    login,
+    message_contents,
+    use_fake_llm,
+)
 
 
 @pytest_asyncio.fixture
@@ -43,25 +48,12 @@ async def live_client(client: AsyncClient) -> AsyncIterator[AsyncClient]:
 
 @pytest.fixture
 def fake_llm(monkeypatch: pytest.MonkeyPatch):
-    async def stream(messages, **kwargs):
-        assert messages[-1]["role"] == "user"
-        for text in ["你好", "，", "世界"]:
-            yield llm.LLMChunk(content=text)
-        yield llm.LLMChunk(
-            finish_reason="stop", tokens_in=12, tokens_out=3
-        )
-
-    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+    use_fake_llm(monkeypatch, ("你好", "，", "世界"), usage=(12, 3))
 
 
 @pytest.fixture
 def slow_llm(monkeypatch: pytest.MonkeyPatch):
-    async def stream(messages, **kwargs):
-        for _ in range(200):
-            await asyncio.sleep(0.02)
-            yield llm.LLMChunk(content="字")
-
-    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+    use_fake_llm(monkeypatch, ("字",) * 200, delay=0.02)
 
 
 def parse_events(lines: list[str]) -> list[dict]:
@@ -97,6 +89,22 @@ async def collect_stream(
         assert response.status_code == 200
         assert response.headers["content-type"].startswith("text/event-stream")
         assert response.headers["x-accel-buffering"] == "no"
+        async for line in response.aiter_lines():
+            lines.append(line)
+    return parse_events(lines)
+
+
+async def collect_resume(
+    client: AsyncClient, tokens: dict, run_id: str, decision: str
+) -> list[dict]:
+    lines: list[str] = []
+    async with client.stream(
+        "POST",
+        f"/api/ai/runs/{run_id}/resume",
+        headers=auth_headers(tokens),
+        json={"decision": decision},
+    ) as response:
+        assert response.status_code == 200
         async for line in response.aiter_lines():
             lines.append(line)
     return parse_events(lines)
@@ -170,14 +178,18 @@ async def test_regenerate_replaces_previous_answer(
     first = await collect_stream(client, tokens, {"content": "请回答问题"})
     conversation_id = first[0]["data"]["conversation_id"]
 
-    async def second_stream(messages, **kwargs):
+    def second_stream_check(messages):
         # 重新生成时历史中不应包含上一轮回答，也不应重复用户消息
-        contents = [message["content"] for message in messages]
+        contents = message_contents(messages)
         assert contents[-1] == "请回答问题"
         assert contents.count("请回答问题") == 1
-        yield llm.LLMChunk(content="新的回答")
 
-    monkeypatch.setattr(llm, "stream_chat_completion", second_stream)
+    use_fake_llm(
+        monkeypatch,
+        ("新的回答",),
+        usage=(1, 1),
+        check=second_stream_check,
+    )
     await collect_stream(
         client,
         tokens,
@@ -241,11 +253,7 @@ async def test_cancel_stops_generation_and_enforces_ownership(
 async def test_stream_reports_missing_llm_key(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ):
-    async def not_configured(messages, **kwargs):
-        raise llm.LLMConfigError("未配置")
-        yield  # pragma: no cover
-
-    monkeypatch.setattr(llm, "stream_chat_completion", not_configured)
+    use_fake_llm(monkeypatch, (), error=True)
     tokens = await login(client)
     events = await collect_stream(client, tokens, {"content": "hi"})
     assert events[-1]["event"] == "run.error"
@@ -302,11 +310,7 @@ def fake_sources(monkeypatch: pytest.MonkeyPatch):
 
 
 def fake_llm_reply(monkeypatch: pytest.MonkeyPatch, text: str):
-    async def stream(messages, **kwargs):
-        yield llm.LLMChunk(content=text)
-        yield llm.LLMChunk(finish_reason="stop", tokens_in=1, tokens_out=1)
-
-    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+    use_fake_llm(monkeypatch, (text,), usage=(1, 1))
 
 
 async def test_citation_is_hidden_when_answer_does_not_reference_sources(
@@ -346,3 +350,191 @@ async def test_citation_is_emitted_when_answer_references_sources(
         item for item in messages.json()["data"] if item["role"] == "assistant"
     ][-1]
     assert assistant["parts"]["sources"][0]["filename"] == "设备保养规范.txt"
+
+
+async def test_graph_engine_keeps_sse_contract(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    from app.agent import runtime
+    from app.core.config import get_settings
+
+    async def fake_graph(history, content, sources, *, run_id, user_id, roles):
+        yield runtime.ToolCallEvent(
+            tool_call_id="call_1",
+            name="mes_equipment_query",
+            args={"status": "idle"},
+        )
+        yield runtime.ToolResultEvent(
+            tool_call_id="call_1",
+            name="mes_equipment_query",
+            status="success",
+            summary="1 台",
+            duration_ms=6,
+        )
+        yield llm.LLMChunk(content="空闲设备共 1 台")
+        yield llm.LLMChunk(finish_reason="stop", tokens_in=9, tokens_out=4)
+
+    monkeypatch.setattr(
+        "app.api.runs.agent_graph.stream_agent_graph", fake_graph
+    )
+    monkeypatch.setattr(get_settings(), "agent_engine", "graph")
+
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "有哪些设备空闲"})
+    names = [event["event"] for event in events]
+    assert names[:3] == ["run.started", "tool.call", "tool.result"]
+    assert names[-1] == "run.completed"
+    deltas = [event for event in events if event["event"] == "message.delta"]
+    assert "".join(event["data"]["delta"] for event in deltas) == "空闲设备共 1 台"
+
+    messages = await client.get(
+        f"/api/ai/conversations/{events[0]['data']['conversation_id']}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in messages.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["parts"]["tools"][0]["status"] == "success"
+
+
+CREATE_CALL = {
+    "id": "call_write_1",
+    "name": "mes_work_order_create",
+    "args": {
+        "product_code": "P-001",
+        "product_name": "测试产品",
+        "quantity": 2,
+    },
+}
+
+
+def patch_write_execute(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    calls: list[tuple] = []
+
+    async def fake_execute(run_id, tool_call_id, name, args, user_id, roles):
+        calls.append((name, dict(args)))
+        return tools.ToolExecution(
+            result={"id": 1, "product_code": "P-001"},
+            status="success",
+            error=None,
+            duration_ms=2,
+        )
+
+    monkeypatch.setattr("app.agent.tools.execute_tool", fake_execute)
+    return calls
+
+
+async def test_write_tool_pauses_and_reject_does_not_execute(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, engine: str
+):
+    if engine != "graph":
+        pytest.skip("写操作确认仅 graph 引擎支持")
+    calls = patch_write_execute(monkeypatch)
+    use_fake_llm(
+        monkeypatch,
+        ("已取消该操作",),
+        usage=(5, 2),
+        intent="mes_write",
+        tool_calls=[CREATE_CALL],
+    )
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "帮我创建一个测试工单"})
+    names = [event["event"] for event in events]
+    assert "run.paused" in names
+    assert "run.completed" not in names
+    assert calls == []
+
+    paused = next(
+        event["data"] for event in events if event["event"] == "run.paused"
+    )
+    assert paused["name"] == "mes_work_order_create"
+    assert paused["args"] == CREATE_CALL["args"]
+    run_id = paused["run_id"]
+    conversation_id = paused["conversation_id"]
+
+    stored = await client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in stored.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["status"] == "paused"
+    assert assistant["parts"]["tools"][0]["status"] == "pending"
+    assert assistant["parts"]["pause"]["run_id"] == run_id
+
+    resumed = await collect_resume(client, tokens, run_id, "reject")
+    resumed_names = [event["event"] for event in resumed]
+    assert resumed_names[0] == "run.started"
+    assert resumed_names[-1] == "run.completed"
+    result = next(
+        event["data"] for event in resumed if event["event"] == "tool.result"
+    )
+    assert result["status"] == "rejected"
+    assert calls == []
+
+    stored = await client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in stored.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["status"] == "complete"
+    assert assistant["parts"]["tools"][0]["status"] == "rejected"
+    assert "pause" not in assistant["parts"]
+    assert "已取消该操作" in assistant["content"]
+
+
+async def test_write_tool_pauses_and_accept_executes_once(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, engine: str
+):
+    if engine != "graph":
+        pytest.skip("写操作确认仅 graph 引擎支持")
+    calls = patch_write_execute(monkeypatch)
+    use_fake_llm(
+        monkeypatch,
+        ("已创建工单",),
+        usage=(5, 2),
+        intent="mes_write",
+        tool_calls=[CREATE_CALL],
+    )
+    tokens = await login(client)
+    events = await collect_stream(client, tokens, {"content": "帮我创建一个测试工单"})
+    paused = next(
+        event["data"] for event in events if event["event"] == "run.paused"
+    )
+    run_id = paused["run_id"]
+    conversation_id = paused["conversation_id"]
+    assert calls == []
+
+    resumed = await collect_resume(client, tokens, run_id, "accept")
+    resumed_names = [event["event"] for event in resumed]
+    assert "tool.call" in resumed_names
+    assert "tool.result" in resumed_names
+    assert resumed_names[-1] == "run.completed"
+    assert calls == [("mes_work_order_create", CREATE_CALL["args"])]
+    result = next(
+        event["data"] for event in resumed if event["event"] == "tool.result"
+    )
+    assert result["status"] == "success"
+
+    stored = await client.get(
+        f"/api/ai/conversations/{conversation_id}/messages",
+        headers=auth_headers(tokens),
+    )
+    assistant = [
+        item for item in stored.json()["data"] if item["role"] == "assistant"
+    ][-1]
+    assert assistant["status"] == "complete"
+    assert assistant["parts"]["tools"][0]["status"] == "success"
+    assert "pause" not in assistant["parts"]
+    assert "已创建工单" in assistant["content"]
+
+    # 已完成的运行不能重复恢复
+    again = await client.post(
+        f"/api/ai/runs/{run_id}/resume",
+        headers=auth_headers(tokens),
+        json={"decision": "accept"},
+    )
+    assert again.status_code == 409

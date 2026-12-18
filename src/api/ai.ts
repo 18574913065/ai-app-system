@@ -22,9 +22,14 @@ export interface ChatToolCall {
   tool_call_id: string;
   name: string;
   args?: Record<string, unknown> | null;
-  status: "running" | "success" | "error";
+  status: "pending" | "running" | "success" | "error" | "rejected";
   summary?: string;
   duration_ms?: number;
+}
+
+export interface ChatPause {
+  run_id: string;
+  tool_call_id: string;
 }
 
 export interface ChatMessageItem {
@@ -35,6 +40,7 @@ export interface ChatMessageItem {
   parts?: {
     sources?: ChatSource[];
     tools?: ChatToolCall[];
+    pause?: ChatPause;
   } | null;
   created_at?: string;
 }
@@ -273,6 +279,20 @@ export const cancelRun = (runId: string) => {
     "post",
     `/api/ai/runs/${runId}/cancel`
   );
+};
+
+export const resumeRun = (
+  runId: string,
+  decision: "accept" | "reject",
+  onEvent: (event: ServerSentEvent) => void | Promise<void>
+): ChatStream => {
+  const controller = new AbortController();
+  const done = postSSE(
+    `/api/ai/runs/${runId}/resume`,
+    { decision },
+    { signal: controller.signal, onEvent }
+  );
+  return { controller, done };
 };
 
 export const getKnowledgeDocuments = (params: KnowledgeDocumentQuery = {}) => {

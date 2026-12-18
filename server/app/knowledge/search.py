@@ -7,23 +7,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.knowledge.embeddings import EmbeddingConfigError, embed_query
 from app.knowledge.rerank import rerank_sources
+from app.knowledge.retrieval import dialect_name, search_knowledge_fusion
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 
 logger = logging.getLogger(__name__)
 
 
-def _dialect_name(session: AsyncSession) -> str:
-    bind = session.get_bind()
-    sync_engine = getattr(bind, "sync_engine", bind)
-    return getattr(getattr(sync_engine, "dialect", None), "name", "")
-
-
-async def search_knowledge(
+async def search_knowledge_vector(
     session: AsyncSession, query: str, top_k: int | None = None
 ) -> list[dict[str, Any]]:
-    """向量检索知识库，返回可直接用于引用展示的来源列表。"""
+    """纯向量检索知识库，返回可直接用于引用展示的来源列表。"""
     settings = get_settings()
-    if not query.strip() or _dialect_name(session) != "postgresql":
+    if not query.strip() or dialect_name(session) != "postgresql":
         return []
     try:
         vector = await embed_query(query)
@@ -65,3 +60,12 @@ async def search_knowledge(
             }
         )
     return await rerank_sources(query, candidates, limit)
+
+
+async def search_knowledge(
+    session: AsyncSession, query: str, top_k: int | None = None
+) -> list[dict[str, Any]]:
+    """按灰度开关选择检索引擎。"""
+    if get_settings().retrieval_engine == "fusion":
+        return await search_knowledge_fusion(session, query, top_k)
+    return await search_knowledge_vector(session, query, top_k)

@@ -5,10 +5,13 @@ import {
   deleteConversation,
   getConversations,
   getMessages,
+  resumeRun,
   streamChat,
   updateConversation,
   type ChatMessageItem,
+  type ChatPause,
   type ChatSource,
+  type ChatStream,
   type ChatToolCall,
   type ConversationItem
 } from "@/api/ai";
@@ -29,6 +32,7 @@ export interface ChatMessage extends ChatMessageItem {
   pending?: boolean;
   sources?: ChatSource[];
   tools?: ChatToolCall[];
+  pause?: ChatPause;
   usage?: { tokens_in: number; tokens_out: number };
 }
 
@@ -113,7 +117,8 @@ export const useAiChatStore = defineStore("ai-chat", {
           ...message,
           pending: false,
           sources: message.parts?.sources ?? [],
-          tools: message.parts?.tools ?? []
+          tools: message.parts?.tools ?? [],
+          pause: message.parts?.pause ?? undefined
         }));
       } catch (error) {
         if (seq !== messageLoadSeq) return;
@@ -201,12 +206,21 @@ export const useAiChatStore = defineStore("ai-chat", {
         assistant.sources = data.sources ?? [];
       } else if (event.event === "tool.call") {
         assistant.tools = assistant.tools ?? [];
-        assistant.tools.push({
-          tool_call_id: data.tool_call_id ?? "",
-          name: data.name ?? "",
-          args: data.args ?? {},
-          status: "running"
-        });
+        const existing = assistant.tools.find(
+          item => item.tool_call_id === data.tool_call_id
+        );
+        if (existing) {
+          existing.name = data.name ?? existing.name;
+          existing.args = data.args ?? existing.args;
+          existing.status = "running";
+        } else {
+          assistant.tools.push({
+            tool_call_id: data.tool_call_id ?? "",
+            name: data.name ?? "",
+            args: data.args ?? {},
+            status: "running"
+          });
+        }
       } else if (event.event === "tool.result") {
         const tool = assistant.tools?.find(
           item => item.tool_call_id === data.tool_call_id
@@ -216,6 +230,29 @@ export const useAiChatStore = defineStore("ai-chat", {
           tool.summary = data.summary;
           tool.duration_ms = data.duration_ms;
         }
+      } else if (event.event === "run.paused") {
+        const toolCallId = data.tool_call_id ?? "";
+        assistant.tools = assistant.tools ?? [];
+        const existing = assistant.tools.find(
+          item => item.tool_call_id === toolCallId
+        );
+        if (existing) {
+          existing.name = data.name ?? existing.name;
+          existing.args = data.args ?? existing.args;
+          existing.status = "pending";
+        } else {
+          assistant.tools.push({
+            tool_call_id: toolCallId,
+            name: data.name ?? "",
+            args: data.args ?? {},
+            status: "pending"
+          });
+        }
+        assistant.pause = {
+          run_id: data.run_id ?? "",
+          tool_call_id: toolCallId
+        };
+        assistant.status = "paused";
       } else if (event.event === "usage") {
         assistant.usage = {
           tokens_in: data.tokens_in ?? 0,
@@ -223,9 +260,11 @@ export const useAiChatStore = defineStore("ai-chat", {
         };
       } else if (event.event === "run.error") {
         this.error = data.message ?? "生成失败，请重试";
+        assistant.pause = undefined;
         assistant.status = "error";
       } else if (event.event === "run.completed") {
         this.flushDelta();
+        assistant.pause = undefined;
         assistant.status =
           data.finish_reason === "cancelled" ? "cancelled" : "complete";
       }
@@ -271,7 +310,14 @@ export const useAiChatStore = defineStore("ai-chat", {
         event => this.handleEvent(event, assistant)
       );
       activeController = stream.controller;
-
+      await this.consumeStream(stream, assistant, conversationId, runSeq);
+    },
+    async consumeStream(
+      stream: ChatStream,
+      assistant: ChatMessage,
+      conversationId: number | null,
+      runSeq: number
+    ) {
       try {
         await stream.done;
       } catch (error) {
@@ -304,6 +350,24 @@ export const useAiChatStore = defineStore("ai-chat", {
         // 主动取消时本地内容已经是最新的，服务端此时可能还没写完，避免读到旧状态。
         await this.syncAfterRun(conversationId, !wasCancelled, runSeq);
       }
+    },
+    async resume(message: ChatMessage, decision: "accept" | "reject") {
+      this.ensureOwner();
+      const pause = message.pause;
+      if (!pause || this.running) return;
+      this.error = "";
+      this.running = true;
+      this.runId = pause.run_id;
+      pendingDelta = "";
+      flushTarget = message;
+      message.pause = undefined;
+      message.status = "streaming";
+      const runSeq = ++streamSeq;
+      const stream = resumeRun(pause.run_id, decision, event =>
+        this.handleEvent(event, message)
+      );
+      activeController = stream.controller;
+      await this.consumeStream(stream, message, this.currentId, runSeq);
     },
     stop() {
       if (!this.running) return;
@@ -357,7 +421,8 @@ export const useAiChatStore = defineStore("ai-chat", {
           ...message,
           pending: false,
           sources: message.parts?.sources ?? [],
-          tools: message.parts?.tools ?? []
+          tools: message.parts?.tools ?? [],
+          pause: message.parts?.pause ?? undefined
         }));
       } catch {
         // 保留本地内容即可。

@@ -9,9 +9,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import graph as agent_graph
 from app.agent import llm, runtime
 from app.core.config import get_settings
 from app.core.deps import CurrentUser
@@ -25,7 +26,12 @@ from app.models.conversation import (
     Message,
     Run,
 )
-from app.schemas.runs import CancelData, CancelResponse, ChatRunRequest
+from app.schemas.runs import (
+    CancelData,
+    CancelResponse,
+    ChatRunRequest,
+    ResumeRequest,
+)
 from app.services import conversations as conversation_service
 from app.services.runs import RunHandle, run_registry
 
@@ -142,6 +148,7 @@ async def persist_run(
     tokens_out: int,
     sources: list[dict[str, Any]] | None = None,
     tool_parts: list[dict[str, Any]] | None = None,
+    pause: dict[str, Any] | None = None,
 ) -> None:
     try:
         async with SessionLocal() as session:
@@ -155,6 +162,8 @@ async def persist_run(
                     parts["sources"] = sources
                 if tool_parts:
                     parts["tools"] = tool_parts
+                if pause:
+                    parts["pause"] = pause
                 message.parts = parts or None
             if run is not None:
                 run.status = status
@@ -162,7 +171,7 @@ async def persist_run(
                 run.error = error
                 run.tokens_in = tokens_in
                 run.tokens_out = tokens_out
-                run.finished_at = utc_now()
+                run.finished_at = utc_now() if status != "paused" else None
                 conversation = await session.get(Conversation, run.conversation_id)
                 if conversation is not None:
                     conversation.updated_at = utc_now()
@@ -171,32 +180,29 @@ async def persist_run(
         logger.exception("保存运行结果失败", extra={"run_id": run_id})
 
 
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
 def make_producer(
-    history: list[Message],
-    content: str,
-    sources: list[dict[str, Any]],
+    stream: AsyncIterator[Any],
     *,
-    run_id: str,
-    user_id: int,
-    roles: list[str],
     queue: asyncio.Queue[tuple[str, Any]],
     timeout_seconds: float,
 ):
     async def produce() -> None:
         try:
             async with asyncio.timeout(timeout_seconds):
-                async for item in runtime.stream_agent(
-                    history,
-                    content,
-                    sources,
-                    run_id=run_id,
-                    user_id=user_id,
-                    roles=roles,
-                ):
+                async for item in stream:
                     if isinstance(item, llm.LLMChunk):
                         await queue.put(("chunk", item))
                     elif isinstance(item, runtime.ToolCallEvent):
                         await queue.put(("tool_call", item))
+                    elif isinstance(item, agent_graph.ToolConfirmEvent):
+                        await queue.put(("tool_confirm", item))
                     else:
                         await queue.put(("tool_result", item))
             await queue.put(("done", None))
@@ -206,6 +212,242 @@ def make_producer(
             await queue.put(("error", exc))
 
     return asyncio.create_task(produce())
+
+
+async def stream_sse(
+    *,
+    request: Request,
+    handle: RunHandle,
+    run_id: str,
+    conversation_id: int,
+    conversation_title: str,
+    assistant_message_id: int,
+    sources: list[dict[str, Any]],
+    queue: asyncio.Queue[tuple[str, Any]],
+    producer: asyncio.Task,
+    initial_content: str = "",
+    initial_tools: list[dict[str, Any]] | None = None,
+    initial_tokens_in: int = 0,
+    initial_tokens_out: int = 0,
+) -> AsyncIterator[str]:
+    settings = get_settings()
+    event_id = 0
+    content_parts: list[str] = [initial_content] if initial_content else []
+    tool_parts: list[dict[str, Any]] = [
+        dict(part) for part in (initial_tools or [])
+    ]
+    tokens_in = initial_tokens_in
+    tokens_out = initial_tokens_out
+    finish_reason: str | None = None
+    status = "completed"
+    error_message: str | None = None
+    pause_payload: dict[str, Any] | None = None
+    last_heartbeat = time.monotonic()
+
+    def sse(event: str, data: dict) -> str:
+        nonlocal event_id
+        event_id += 1
+        return format_sse(event, data, event_id)
+
+    yield sse(
+        "run.started",
+        {
+            "run_id": run_id,
+            "conversation_id": conversation_id,
+            "message_id": assistant_message_id,
+            "conversation_title": conversation_title,
+        },
+    )
+
+    final_sources: list[dict[str, Any]] = []
+    try:
+        while True:
+            if await request.is_disconnected():
+                status, finish_reason = "cancelled", "cancelled"
+                break
+
+            get_task = asyncio.create_task(queue.get())
+            cancel_task = asyncio.create_task(handle.cancelled.wait())
+            done, pending = await asyncio.wait(
+                {get_task, cancel_task},
+                timeout=settings.sse_heartbeat_seconds,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+            if cancel_task in done and cancel_task.result():
+                status, finish_reason = "cancelled", "cancelled"
+                break
+            if get_task not in done:
+                if (
+                    time.monotonic() - last_heartbeat
+                    >= settings.sse_heartbeat_seconds
+                ):
+                    last_heartbeat = time.monotonic()
+                    yield ": heartbeat\n\n"
+                continue
+
+            kind, value = get_task.result()
+            if kind == "chunk":
+                chunk: llm.LLMChunk = value
+                if chunk.reasoning:
+                    yield sse("reasoning.delta", {"delta": chunk.reasoning})
+                if chunk.content:
+                    content_parts.append(chunk.content)
+                    last_heartbeat = time.monotonic()
+                    yield sse("message.delta", {"delta": chunk.content})
+                if chunk.finish_reason:
+                    finish_reason = chunk.finish_reason
+                if chunk.tokens_in is not None or chunk.tokens_out is not None:
+                    tokens_in = chunk.tokens_in or tokens_in
+                    tokens_out = chunk.tokens_out or tokens_out
+                    yield sse(
+                        "usage",
+                        {"tokens_in": tokens_in, "tokens_out": tokens_out},
+                    )
+            elif kind == "tool_call":
+                event: runtime.ToolCallEvent = value
+                last_heartbeat = time.monotonic()
+                existing = next(
+                    (
+                        part
+                        for part in tool_parts
+                        if part["tool_call_id"] == event.tool_call_id
+                    ),
+                    None,
+                )
+                if existing is None:
+                    tool_parts.append(
+                        {
+                            "tool_call_id": event.tool_call_id,
+                            "name": event.name,
+                            "args": event.args,
+                            "status": "running",
+                        }
+                    )
+                else:
+                    existing.update(
+                        {
+                            "name": event.name,
+                            "args": event.args,
+                            "status": "running",
+                        }
+                    )
+                yield sse(
+                    "tool.call",
+                    {
+                        "tool_call_id": event.tool_call_id,
+                        "name": event.name,
+                        "args": event.args,
+                    },
+                )
+            elif kind == "tool_result":
+                event: runtime.ToolResultEvent = value
+                last_heartbeat = time.monotonic()
+                for part in tool_parts:
+                    if part["tool_call_id"] == event.tool_call_id:
+                        part.update(
+                            {
+                                "status": event.status,
+                                "summary": event.summary,
+                                "duration_ms": event.duration_ms,
+                            }
+                        )
+                        break
+                yield sse(
+                    "tool.result",
+                    {
+                        "tool_call_id": event.tool_call_id,
+                        "status": event.status,
+                        "summary": event.summary,
+                        "duration_ms": event.duration_ms,
+                    },
+                )
+            elif kind == "tool_confirm":
+                event: agent_graph.ToolConfirmEvent = value
+                last_heartbeat = time.monotonic()
+                existing = next(
+                    (
+                        part
+                        for part in tool_parts
+                        if part["tool_call_id"] == event.tool_call_id
+                    ),
+                    None,
+                )
+                if existing is None:
+                    tool_parts.append(
+                        {
+                            "tool_call_id": event.tool_call_id,
+                            "name": event.name,
+                            "args": event.args,
+                            "status": "pending",
+                        }
+                    )
+                else:
+                    existing.update(
+                        {
+                            "name": event.name,
+                            "args": event.args,
+                            "status": "pending",
+                        }
+                    )
+                pause_payload = {
+                    "run_id": run_id,
+                    "tool_call_id": event.tool_call_id,
+                }
+                status, finish_reason = "paused", "awaiting_confirmation"
+                yield sse(
+                    "run.paused",
+                    {
+                        "run_id": run_id,
+                        "conversation_id": conversation_id,
+                        "message_id": assistant_message_id,
+                        "tool_call_id": event.tool_call_id,
+                        "name": event.name,
+                        "args": event.args,
+                    },
+                )
+                break
+            elif kind == "done":
+                finish_reason = finish_reason or "stop"
+                break
+            else:
+                exc: BaseException = value
+                code, message = error_payload(exc)
+                status, finish_reason = "error", "error"
+                error_message = f"{code}: {message}"
+                if not isinstance(exc, (llm.LLMConfigError, TimeoutError)):
+                    logger.exception("生成失败", exc_info=exc)
+                yield sse("run.error", {"code": code, "message": message})
+                break
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+        await run_registry.remove(run_id)
+        final_content = "".join(content_parts)
+        final_sources = used_sources(final_content, sources)
+        await persist_run(
+            run_id=run_id,
+            assistant_message_id=assistant_message_id,
+            content=final_content,
+            status=status,
+            finish_reason=finish_reason,
+            error=error_message,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
+            sources=final_sources,
+            tool_parts=tool_parts,
+            pause=pause_payload,
+        )
+
+    if status == "paused":
+        return
+    if final_sources:
+        yield sse("citation", {"sources": final_sources})
+    if status != "error":
+        yield sse("run.completed", {"finish_reason": finish_reason or "stop"})
 
 
 @router.post("/runs/stream")
@@ -231,180 +473,122 @@ async def stream_run(
         logger.exception("知识库检索失败", extra={"run_id": run_id})
     handle = await run_registry.register(run_id, user.id)
     user_roles = list(user.roles or [])
-
-    async def event_stream() -> AsyncIterator[str]:
-        event_id = 0
-        content_parts: list[str] = []
-        tool_parts: list[dict[str, Any]] = []
-        tokens_in = 0
-        tokens_out = 0
-        finish_reason: str | None = None
-        status = "completed"
-        error_message: str | None = None
-        last_heartbeat = time.monotonic()
-        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
-        producer = make_producer(
+    stream_factory = (
+        agent_graph.stream_agent_graph
+        if settings.agent_engine == "graph"
+        else runtime.stream_agent
+    )
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
+    producer = make_producer(
+        stream_factory(
             history,
             content,
             sources,
             run_id=run_id,
             user_id=user.id,
             roles=user_roles,
-            queue=queue,
-            timeout_seconds=settings.run_timeout_seconds,
-        )
-
-        def sse(event: str, data: dict) -> str:
-            nonlocal event_id
-            event_id += 1
-            return format_sse(event, data, event_id)
-
-        yield sse(
-            "run.started",
-            {
-                "run_id": run_id,
-                "conversation_id": conversation.id,
-                "message_id": assistant_message_id,
-                "conversation_title": conversation.title,
-            },
-        )
-
-        final_sources: list[dict[str, Any]] = []
-        try:
-            while True:
-                if await request.is_disconnected():
-                    status, finish_reason = "cancelled", "cancelled"
-                    break
-
-                get_task = asyncio.create_task(queue.get())
-                cancel_task = asyncio.create_task(handle.cancelled.wait())
-                done, pending = await asyncio.wait(
-                    {get_task, cancel_task},
-                    timeout=settings.sse_heartbeat_seconds,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for task in pending:
-                    task.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
-
-                if cancel_task in done and cancel_task.result():
-                    status, finish_reason = "cancelled", "cancelled"
-                    break
-                if get_task not in done:
-                    if (
-                        time.monotonic() - last_heartbeat
-                        >= settings.sse_heartbeat_seconds
-                    ):
-                        last_heartbeat = time.monotonic()
-                        yield ": heartbeat\n\n"
-                    continue
-
-                kind, value = get_task.result()
-                if kind == "chunk":
-                    chunk: llm.LLMChunk = value
-                    if chunk.reasoning:
-                        yield sse("reasoning.delta", {"delta": chunk.reasoning})
-                    if chunk.content:
-                        content_parts.append(chunk.content)
-                        last_heartbeat = time.monotonic()
-                        yield sse("message.delta", {"delta": chunk.content})
-                    if chunk.finish_reason:
-                        finish_reason = chunk.finish_reason
-                    if (
-                        chunk.tokens_in is not None
-                        or chunk.tokens_out is not None
-                    ):
-                        tokens_in = chunk.tokens_in or tokens_in
-                        tokens_out = chunk.tokens_out or tokens_out
-                        yield sse(
-                            "usage",
-                            {"tokens_in": tokens_in, "tokens_out": tokens_out},
-                        )
-                elif kind == "tool_call":
-                    event: runtime.ToolCallEvent = value
-                    last_heartbeat = time.monotonic()
-                    tool_parts.append(
-                        {
-                            "tool_call_id": event.tool_call_id,
-                            "name": event.name,
-                            "args": event.args,
-                            "status": "running",
-                        }
-                    )
-                    yield sse(
-                        "tool.call",
-                        {
-                            "tool_call_id": event.tool_call_id,
-                            "name": event.name,
-                            "args": event.args,
-                        },
-                    )
-                elif kind == "tool_result":
-                    event: runtime.ToolResultEvent = value
-                    last_heartbeat = time.monotonic()
-                    for part in tool_parts:
-                        if part["tool_call_id"] == event.tool_call_id:
-                            part.update(
-                                {
-                                    "status": event.status,
-                                    "summary": event.summary,
-                                    "duration_ms": event.duration_ms,
-                                }
-                            )
-                            break
-                    yield sse(
-                        "tool.result",
-                        {
-                            "tool_call_id": event.tool_call_id,
-                            "status": event.status,
-                            "summary": event.summary,
-                            "duration_ms": event.duration_ms,
-                        },
-                    )
-                elif kind == "done":
-                    finish_reason = finish_reason or "stop"
-                    break
-                else:
-                    exc: BaseException = value
-                    code, message = error_payload(exc)
-                    status, finish_reason = "error", "error"
-                    error_message = f"{code}: {message}"
-                    if not isinstance(exc, (llm.LLMConfigError, TimeoutError)):
-                        logger.exception("生成失败", exc_info=exc)
-                    yield sse("run.error", {"code": code, "message": message})
-                    break
-        finally:
-            producer.cancel()
-            await asyncio.gather(producer, return_exceptions=True)
-            await run_registry.remove(run_id)
-            final_content = "".join(content_parts)
-            final_sources = used_sources(final_content, sources)
-            await persist_run(
-                run_id=run_id,
-                assistant_message_id=assistant_message_id,
-                content=final_content,
-                status=status,
-                finish_reason=finish_reason,
-                error=error_message,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                sources=final_sources,
-                tool_parts=tool_parts,
-            )
-
-        if final_sources:
-            yield sse("citation", {"sources": final_sources})
-        if status != "error":
-            yield sse("run.completed", {"finish_reason": finish_reason or "stop"})
-
+        ),
+        queue=queue,
+        timeout_seconds=settings.run_timeout_seconds,
+    )
     return StreamingResponse(
-        event_stream(),
+        stream_sse(
+            request=request,
+            handle=handle,
+            run_id=run_id,
+            conversation_id=conversation.id,
+            conversation_title=conversation.title,
+            assistant_message_id=assistant_message_id,
+            sources=sources,
+            queue=queue,
+            producer=producer,
+        ),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=SSE_HEADERS,
+    )
+
+
+@router.post("/runs/{run_id}/resume")
+async def resume_run(
+    run_id: str,
+    payload: ResumeRequest,
+    request: Request,
+    user: CurrentUser,
+    _: None = Depends(ai_rate_limiter),
+):
+    settings = get_settings()
+    async with SessionLocal() as session:
+        run = await session.get(Run, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="运行不存在或已结束")
+        if run.user_id != user.id:
+            raise HTTPException(status_code=403, detail="只能操作本人的运行")
+        if run.status != "paused":
+            raise HTTPException(status_code=409, detail="当前运行没有待确认操作")
+        message_result = await session.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == run.conversation_id,
+                Message.role == "assistant",
+                Message.status == "paused",
+            )
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+        assistant_message = message_result.scalar_one_or_none()
+        if assistant_message is None:
+            raise HTTPException(status_code=409, detail="待确认消息不存在")
+        conversation = await session.get(Conversation, run.conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=409, detail="会话不存在")
+    if not await agent_graph.has_checkpoint(run_id):
+        raise HTTPException(status_code=409, detail="待确认操作已失效，请重新发起")
+
+    initial_content = assistant_message.content or ""
+    initial_tools = list((assistant_message.parts or {}).get("tools") or [])
+    initial_tokens_in = run.tokens_in or 0
+    initial_tokens_out = run.tokens_out or 0
+    async with SessionLocal() as session:
+        run_row = await session.get(Run, run_id)
+        message_row = await session.get(Message, assistant_message.id)
+        if run_row is not None:
+            run_row.status = "running"
+            run_row.finish_reason = None
+        if message_row is not None:
+            message_row.status = "streaming"
+        await session.commit()
+
+    handle = await run_registry.register(run_id, user.id)
+    user_roles = list(user.roles or [])
+    queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
+    producer = make_producer(
+        agent_graph.resume_agent_graph(
+            run_id=run_id,
+            user_id=user.id,
+            roles=user_roles,
+            decision=payload.decision,
+        ),
+        queue=queue,
+        timeout_seconds=settings.run_timeout_seconds,
+    )
+    return StreamingResponse(
+        stream_sse(
+            request=request,
+            handle=handle,
+            run_id=run_id,
+            conversation_id=conversation.id,
+            conversation_title=conversation.title,
+            assistant_message_id=assistant_message.id,
+            sources=[],
+            queue=queue,
+            producer=producer,
+            initial_content=initial_content,
+            initial_tools=initial_tools,
+            initial_tokens_in=initial_tokens_in,
+            initial_tokens_out=initial_tokens_out,
+        ),
+        media_type="text/event-stream",
+        headers=SSE_HEADERS,
     )
 
 

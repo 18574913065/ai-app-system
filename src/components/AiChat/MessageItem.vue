@@ -10,7 +10,10 @@ import Refresh from "~icons/ri/refresh-line";
 defineOptions({ name: "AiMessageItem" });
 
 defineProps<{ message: ChatMessage }>();
-const emit = defineEmits<{ retry: [] }>();
+const emit = defineEmits<{
+  retry: [];
+  confirm: [decision: "accept" | "reject"];
+}>();
 </script>
 
 <template>
@@ -38,6 +41,9 @@ const emit = defineEmits<{ retry: [] }>();
       <ToolCallList
         v-if="message.role === 'assistant' && message.tools?.length"
         :tools="message.tools"
+        :pause="message.pause"
+        @confirm="emit('confirm', 'accept')"
+        @reject="emit('confirm', 'reject')"
       />
       <SourceList
         v-if="message.role === 'assistant' && message.sources?.length"
@@ -45,7 +51,15 @@ const emit = defineEmits<{ retry: [] }>();
       />
       <div class="meta">
         <el-tag
-          v-if="message.status === 'cancelled'"
+          v-if="message.status === 'paused'"
+          size="small"
+          type="warning"
+          effect="plain"
+        >
+          等待确认
+        </el-tag>
+        <el-tag
+          v-else-if="message.status === 'cancelled'"
           size="small"
           type="info"
           effect="plain"

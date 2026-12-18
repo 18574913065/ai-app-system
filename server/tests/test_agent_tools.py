@@ -4,11 +4,11 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.agent import llm, tools
+from app.agent import tools
 from app.db.session import SessionLocal
 from app.models.mes import ToolCall
 from app.models.user import User
-from tests.conftest import auth_headers, login
+from tests.conftest import auth_headers, login, use_fake_llm
 from tests.test_mes import create_order, user_id_by_name
 
 
@@ -32,23 +32,19 @@ def test_tool_registry_respects_roles():
 
 @pytest.fixture
 def tool_llm(monkeypatch: pytest.MonkeyPatch):
-    async def stream(messages, **kwargs):
-        if any(message.get("role") == "tool" for message in messages):
-            yield llm.LLMChunk(content="查询完成")
-            yield llm.LLMChunk(finish_reason="stop", tokens_in=10, tokens_out=2)
-            return
-        yield llm.LLMChunk(
-            finish_reason="tool_calls",
-            tool_calls=[
-                {
-                    "id": "call_test_1",
-                    "name": "mes_work_order_query",
-                    "arguments": json.dumps({"limit": 5}),
-                }
-            ],
-        )
-
-    monkeypatch.setattr(llm, "stream_chat_completion", stream)
+    use_fake_llm(
+        monkeypatch,
+        ("查询完成",),
+        usage=(10, 2),
+        intent="mes_query",
+        tool_calls=[
+            {
+                "id": "call_test_1",
+                "name": "mes_work_order_query",
+                "args": {"limit": 5},
+            }
+        ],
+    )
 
 
 async def collect_events(

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import type { ChatToolCall } from "@/api/ai";
+import { computed } from "vue";
+import type { ChatPause, ChatToolCall } from "@/api/ai";
 
 defineOptions({ name: "AiToolCallList" });
 
-defineProps<{ tools: ChatToolCall[] }>();
+const props = defineProps<{ tools: ChatToolCall[]; pause?: ChatPause }>();
+const emit = defineEmits<{ confirm: []; reject: [] }>();
 
 const toolLabels: Record<string, string> = {
   mes_work_order_query: "查询工单",
@@ -12,18 +14,32 @@ const toolLabels: Record<string, string> = {
   mes_work_order_close: "关闭工单"
 };
 const statusLabels: Record<ChatToolCall["status"], string> = {
+  pending: "待确认",
   running: "调用中",
   success: "完成",
-  error: "失败"
+  error: "失败",
+  rejected: "已取消"
 };
 const statusTypes: Record<
   ChatToolCall["status"],
-  "warning" | "success" | "danger"
+  "warning" | "success" | "danger" | "info"
 > = {
+  pending: "warning",
   running: "warning",
   success: "success",
-  error: "danger"
+  error: "danger",
+  rejected: "info"
 };
+
+const pendingTool = computed(() =>
+  props.pause
+    ? props.tools.find(
+        tool =>
+          tool.tool_call_id === props.pause?.tool_call_id &&
+          tool.status === "pending"
+      )
+    : undefined
+);
 
 function formatArgs(args: Record<string, unknown> | null | undefined): string {
   if (!args || Object.keys(args).length === 0) return "无";
@@ -59,6 +75,19 @@ function formatArgs(args: Record<string, unknown> | null | undefined): string {
       </div>
     </el-collapse-item>
   </el-collapse>
+  <div v-if="pendingTool" class="tool-confirm">
+    <p class="tool-confirm-title">
+      {{ toolLabels[pendingTool.name] ?? pendingTool.name }} · 需要确认
+    </p>
+    <p class="tool-confirm-desc">该操作会修改业务数据，确认后才会执行。</p>
+    <pre class="tool-pre">{{ formatArgs(pendingTool.args) }}</pre>
+    <div class="tool-confirm-actions">
+      <el-button type="primary" size="small" @click="emit('confirm')">
+        确认执行
+      </el-button>
+      <el-button size="small" @click="emit('reject')">取消</el-button>
+    </div>
+  </div>
 </template>
 
 <style scoped>
@@ -103,5 +132,34 @@ function formatArgs(args: Record<string, unknown> | null | undefined): string {
   white-space: pre-wrap;
   background: var(--el-fill-color-lighter);
   border-radius: var(--el-border-radius-base);
+}
+
+.tool-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin-top: 8px;
+  background: var(--el-fill-color-lighter);
+  border: 1px solid var(--el-color-warning-light-5);
+  border-radius: var(--el-border-radius-base);
+}
+
+.tool-confirm-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.tool-confirm-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.tool-confirm-actions {
+  display: flex;
+  gap: 8px;
 }
 </style>

@@ -42,32 +42,44 @@ server/
 
 ### AI 目录
 
-AI 智能体本体在 `app/agent/`：
+AI 智能体本体在 `app/agent/`，两套编排可灰度切换（`AGENT_ENGINE`）：
 
-- `app/agent/runtime.py`：智能体运行循环（`stream_agent`、多轮工具调用、意图识别强制查库）
-- `app/agent/llm.py`：DeepSeek 调用封装（请求体构造、流式输出、思考模式关闭）
+- `app/agent/runtime.py`：旧链路，手写工具循环（`stream_agent`、关键词/正则强制查库）
+- `app/agent/graph.py`：新链路，LangGraph 状态图（`stream_agent_graph`，路由 → 工具循环 → 生成），事件类型与旧链路一致
+- `app/agent/llm.py`：DeepSeek 直连封装（旧链路用；`graph.py` 走 langchain-openai）
 - `app/agent/tools.py`：工具注册表 `TOOL_REGISTRY`，将 MES 查询/写操作暴露给模型
 - `app/agent/prompts.py`：系统提示词与规则
 
 AI 配套部分：
 
-- `app/knowledge/`：知识库 RAG 全流程（`parsing.py` 解析文档、`chunking.py` 切片、`embeddings.py` 向量化、`search.py` 检索、`rerank.py` 重排）
-- `app/api/runs.py` + `app/services/runs.py`：AI 对话 SSE 流式接口（前端聊天入口），内部调用 `agent/runtime.py`
+- `app/knowledge/`：知识库 RAG 全流程（`parsing.py` 解析文档、`chunking.py` 切片、`embeddings.py` 向量化、`search.py` 检索入口、`retrieval.py` 双路召回 + RRF 融合、`rerank.py` 重排）
+- `app/api/runs.py` + `app/services/runs.py`：AI 对话 SSE 流式接口（前端聊天入口），按 `AGENT_ENGINE` 选择 `runtime.py` 或 `graph.py`
 - `app/models/conversation.py`：会话、消息、`tool_calls`、`runs` 记录表
 
 ### 一次 AI 提问的调用链路
 
 ```text
 前端聊天
-  → app/api/runs.py（鉴权、建 run、SSE）
+  → app/api/runs.py（鉴权、建 run、SSE，按 AGENT_ENGINE 选引擎）
     → app/services/runs.py（组装历史消息）
-      → app/agent/runtime.py（意图识别 + 工具循环）
+      → app/agent/graph.py 或 runtime.py（意图路由 + 工具循环）
         ├→ app/agent/tools.py → app/services/mes.py（真正查/改 MES 数据）
-        ├→ app/agent/llm.py（调用 deepseek-flash 流式生成）
-        └→ app/knowledge/search.py（走知识库检索时）
+        ├→ app/agent/llm.py 或 langchain-openai（调用 deepseek-flash 流式生成）
+        └→ app/knowledge/search.py（走知识库检索时，可切 retrieval.py 融合检索）
       → 写回 messages / tool_calls / runs 表
   → SSE 流式返回前端
 ```
+
+### 灰度开关
+
+| 环境变量 | 取值 | 作用 |
+| --- | --- | --- |
+| `AGENT_ENGINE` | `graph`（默认）/ `legacy` | LangGraph 状态图 / 手写工具循环 |
+| `RETRIEVAL_ENGINE` | `fusion`（默认）/ `legacy` | 向量 + 关键词双路召回（RRF 融合）/ 纯向量召回 |
+
+两条链路产出相同的 SSE 事件（`run.started`、`message.delta`、`tool.call`、`tool.result`、`citation`、`run.completed`、`run.error`），前端无需改动。
+
+`graph` 引擎下写操作（新建/修改/关闭工单）执行前会通过 LangGraph `interrupt` 暂停，SSE 发出 `run.paused`（消息状态落库为 `paused`）；用户确认或取消后调用 `POST /api/ai/runs/{run_id}/resume`（body `{"decision": "accept" | "reject"}`）恢复执行，`legacy` 引擎保持直接执行。
 
 ## 前端目录结构
 

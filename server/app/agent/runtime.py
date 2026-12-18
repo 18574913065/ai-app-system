@@ -215,7 +215,7 @@ class ToolResultEvent:
     duration_ms: int
 
 
-def _tool_message(result: dict[str, Any], limit: int = 2000) -> str:
+def tool_message_text(result: dict[str, Any], limit: int = 2000) -> str:
     text = json.dumps(result, ensure_ascii=False, default=str)
     if len(text) <= limit:
         return text
@@ -328,7 +328,7 @@ async def stream_agent(
                 {
                     "role": "tool",
                     "tool_call_id": call_id,
-                    "content": _tool_message(execution.result),
+                    "content": tool_message_text(execution.result),
                 }
             )
 
