@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import {
   ElMessage,
   ElMessageBox,
   type FormInstance,
   type FormRules
 } from "element-plus";
+import type { PaginationProps } from "@pureadmin/table";
+import { PureTableBar } from "@/components/RePureTableBar";
+import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 import {
   createEquipment,
   deleteEquipment,
@@ -17,7 +20,6 @@ import {
   type EquipmentStatus,
   type MaintenanceLogItem
 } from "@/api/ai";
-import { useRenderIcon } from "@/components/ReIcon/src/hooks";
 
 import Plus from "~icons/ri/add-line";
 import Search from "~icons/ri/search-line";
@@ -49,9 +51,15 @@ const equipmentStatusTagTypes: Record<EquipmentStatus, TagType> = {
 
 const equipments = ref<EquipmentItem[]>([]);
 const equipLoading = ref(false);
-const equipTotal = ref(0);
-const equipPage = ref(1);
-const equipPageSize = ref(20);
+const formRef = ref<FormInstance>();
+
+const pagination = reactive<PaginationProps>({
+  total: 0,
+  pageSize: 20,
+  currentPage: 1,
+  background: true,
+  pageSizes: [20, 50, 100]
+});
 
 const equipFilterForm = reactive({
   production_line: "",
@@ -60,11 +68,19 @@ const equipFilterForm = reactive({
 const equipAppliedLine = ref("");
 const equipAppliedStatus = ref<EquipmentStatus | "">("");
 
-watch(equipPage, () => void loadEquipments());
-watch(equipPageSize, () => {
-  if (equipPage.value !== 1) equipPage.value = 1;
-  else void loadEquipments();
-});
+const columns: TableColumnList = [
+  { label: "设备编号", prop: "equipment_no", slot: "equipment_no" },
+  { label: "名称", prop: "name" },
+  { label: "型号", prop: "model", formatter: row => row.model || "—" },
+  {
+    label: "产线",
+    prop: "production_line",
+    formatter: row => row.production_line || "—"
+  },
+  { label: "状态", prop: "status", slot: "status" },
+  { label: "备注", prop: "remark", formatter: row => row.remark || "—" },
+  { label: "操作", fixed: "right", slot: "operation" }
+];
 
 function readableError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -77,11 +93,22 @@ async function loadEquipments(silent = false) {
     const result = await getEquipments({
       production_line: equipAppliedLine.value || undefined,
       status: equipAppliedStatus.value || undefined,
-      page: equipPage.value,
-      page_size: equipPageSize.value
+      page: pagination.currentPage,
+      page_size: pagination.pageSize
     });
     equipments.value = result.data;
-    equipTotal.value = result.total;
+    pagination.total = result.total;
+    if (
+      equipments.value.length === 0 &&
+      pagination.total > 0 &&
+      pagination.currentPage > 1
+    ) {
+      pagination.currentPage = Math.max(
+        1,
+        Math.ceil(pagination.total / pagination.pageSize)
+      );
+      return loadEquipments(silent);
+    }
   } catch (error) {
     if (!silent) ElMessage.error(readableError(error));
   } finally {
@@ -92,24 +119,28 @@ async function loadEquipments(silent = false) {
 function applyEquipFilters() {
   equipAppliedLine.value = equipFilterForm.production_line.trim();
   equipAppliedStatus.value = equipFilterForm.status;
-  if (equipPage.value !== 1) equipPage.value = 1;
-  else void loadEquipments();
+  pagination.currentPage = 1;
+  void loadEquipments();
 }
 
 function resetEquipFilters() {
-  equipFilterForm.production_line = "";
-  equipFilterForm.status = "";
+  formRef.value?.resetFields();
   equipAppliedLine.value = "";
   equipAppliedStatus.value = "";
-  if (equipPage.value !== 1) equipPage.value = 1;
-  else void loadEquipments();
+  pagination.currentPage = 1;
+  void loadEquipments();
 }
 
-const equipCanReset = computed(
-  () =>
-    Boolean(equipAppliedLine.value || equipAppliedStatus.value) ||
-    Boolean(equipFilterForm.production_line || equipFilterForm.status)
-);
+function handleSizeChange(val: number) {
+  pagination.pageSize = val;
+  pagination.currentPage = 1;
+  void loadEquipments();
+}
+
+function handleCurrentChange(val: number) {
+  pagination.currentPage = val;
+  void loadEquipments();
+}
 
 const equipHasFilters = computed(() =>
   Boolean(equipAppliedLine.value || equipAppliedStatus.value)
@@ -235,12 +266,59 @@ onMounted(() => {
 
 <template>
   <div class="mes-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <h2 class="page-title">设备台账管理</h2>
-        <p class="page-desc">管理生产设备台账，支持新增、编辑、状态维护。</p>
-      </div>
-      <div class="page-actions">
+    <el-form
+      ref="formRef"
+      :inline="true"
+      :model="equipFilterForm"
+      class="search-form bg-bg_color w-full overflow-auto pl-8 pt-3"
+      @submit.prevent="applyEquipFilters"
+    >
+      <el-form-item label="产线" prop="production_line">
+        <el-input
+          v-model="equipFilterForm.production_line"
+          placeholder="请输入产线"
+          clearable
+          class="w-42.5!"
+        />
+      </el-form-item>
+      <el-form-item label="状态" prop="status">
+        <el-select
+          v-model="equipFilterForm.status"
+          placeholder="全部状态"
+          clearable
+          class="w-42.5!"
+        >
+          <el-option
+            v-for="item in equipmentStatusOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item>
+        <el-button
+          type="primary"
+          :icon="useRenderIcon(Search)"
+          :loading="equipLoading"
+          @click="applyEquipFilters"
+        >
+          搜索
+        </el-button>
+        <el-button :icon="useRenderIcon(Restart)" @click="resetEquipFilters">
+          重置
+        </el-button>
+      </el-form-item>
+    </el-form>
+
+    <PureTableBar :columns="columns" @refresh="loadEquipments">
+      <template #title>
+        <div>
+          <p class="table-title">设备台账管理</p>
+          <p class="table-desc">管理生产设备台账，支持新增、编辑、状态维护。</p>
+        </div>
+      </template>
+      <template #buttons>
         <el-button
           v-perms="'mes:equipment:manage'"
           type="primary"
@@ -249,80 +327,30 @@ onMounted(() => {
         >
           新增设备
         </el-button>
-      </div>
-    </header>
-
-    <el-card shadow="never" class="register">
-      <div class="table-toolbar">
-        <el-form
-          :inline="true"
-          class="filter-form"
-          @submit.prevent="applyEquipFilters"
+      </template>
+      <template #default="{ size, dynamicColumns }">
+        <pure-table
+          row-key="id"
+          align-whole="center"
+          table-layout="auto"
+          :loading="equipLoading"
+          :size="size"
+          adaptive
+          :adaptiveConfig="{ offsetBottom: 108 }"
+          :data="equipments"
+          :columns="dynamicColumns"
+          :pagination="{ ...pagination, size }"
+          :header-cell-style="{
+            background: 'var(--el-fill-color-light)',
+            color: 'var(--el-text-color-primary)'
+          }"
+          @page-size-change="handleSizeChange"
+          @page-current-change="handleCurrentChange"
         >
-          <el-form-item label="产线">
-            <el-input
-              v-model="equipFilterForm.production_line"
-              class="filter-form__line"
-              clearable
-              placeholder="产线"
-            />
-          </el-form-item>
-          <el-form-item label="状态">
-            <el-select
-              v-model="equipFilterForm.status"
-              class="filter-form__select"
-              clearable
-              placeholder="全部状态"
-            >
-              <el-option
-                v-for="item in equipmentStatusOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item>
-            <el-button
-              :icon="useRenderIcon(Restart)"
-              :disabled="!equipCanReset"
-              @click="resetEquipFilters"
-            >
-              重置
-            </el-button>
-            <el-button
-              type="primary"
-              :icon="useRenderIcon(Search)"
-              @click="applyEquipFilters"
-            >
-              搜索
-            </el-button>
-          </el-form-item>
-        </el-form>
-      </div>
-
-      <el-table
-        v-loading="equipLoading"
-        :data="equipments"
-        row-key="id"
-        size="default"
-      >
-        <el-table-column label="设备编号">
-          <template #default="{ row }">
+          <template #equipment_no="{ row }">
             <span class="order-no">{{ row.equipment_no }}</span>
           </template>
-        </el-table-column>
-        <el-table-column label="名称" prop="name" />
-        <el-table-column label="型号">
-          <template #default="{ row }">{{ row.model || "—" }}</template>
-        </el-table-column>
-        <el-table-column label="产线">
-          <template #default="{ row }">
-            {{ row.production_line || "—" }}
-          </template>
-        </el-table-column>
-        <el-table-column label="状态">
-          <template #default="{ row }">
+          <template #status="{ row }">
             <el-tag
               size="small"
               :type="equipmentStatusTagTypes[row.status as EquipmentStatus]"
@@ -330,63 +358,52 @@ onMounted(() => {
               {{ equipmentStatusLabels[row.status as EquipmentStatus] }}
             </el-tag>
           </template>
-        </el-table-column>
-        <el-table-column label="备注">
-          <template #default="{ row }">{{ row.remark || "—" }}</template>
-        </el-table-column>
-        <el-table-column label="操作">
-          <template #default="{ row }">
-            <el-space size="small">
-              <el-button
-                v-perms="'mes:equipment:manage'"
-                link
-                type="primary"
-                @click="openEquipEdit(row)"
-              >
-                编辑
-              </el-button>
-              <el-button link type="info" @click="openMaintenanceLogs(row)">
-                维护记录
-              </el-button>
-              <el-button
-                v-perms="'mes:equipment:manage'"
-                link
-                type="danger"
-                @click="handleDeleteEquip(row)"
-              >
-                删除
-              </el-button>
-            </el-space>
-          </template>
-        </el-table-column>
-        <template #empty>
-          <el-empty
-            :description="equipHasFilters ? '没有匹配的设备' : '还没有设备'"
-          >
+          <template #operation="{ row }">
             <el-button
-              v-if="!equipHasFilters"
               v-perms="'mes:equipment:manage'"
+              link
               type="primary"
-              plain
-              @click="openEquipCreate"
+              :size="size"
+              @click="openEquipEdit(row)"
             >
-              新增第一台设备
+              编辑
             </el-button>
-          </el-empty>
-        </template>
-      </el-table>
-
-      <footer class="register-footer">
-        <el-pagination
-          v-model:current-page="equipPage"
-          v-model:page-size="equipPageSize"
-          background
-          :page-sizes="[20, 50, 100]"
-          :total="equipTotal"
-          layout="sizes, prev, pager, next"
-        />
-      </footer>
-    </el-card>
+            <el-button
+              link
+              type="info"
+              :size="size"
+              @click="openMaintenanceLogs(row)"
+            >
+              维护记录
+            </el-button>
+            <el-button
+              v-perms="'mes:equipment:manage'"
+              link
+              type="danger"
+              :size="size"
+              @click="handleDeleteEquip(row)"
+            >
+              删除
+            </el-button>
+          </template>
+          <template #empty>
+            <el-empty
+              :description="equipHasFilters ? '没有匹配的设备' : '还没有设备'"
+            >
+              <el-button
+                v-if="!equipHasFilters"
+                v-perms="'mes:equipment:manage'"
+                type="primary"
+                plain
+                @click="openEquipCreate"
+              >
+                新增第一台设备
+              </el-button>
+            </el-empty>
+          </template>
+        </pure-table>
+      </template>
+    </PureTableBar>
 
     <!-- ── 设备表单 ── -->
     <el-dialog
@@ -471,62 +488,26 @@ onMounted(() => {
   </div>
 </template>
 
-<style scoped>
-.page-header {
-  display: flex;
-  gap: 24px;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: 16px;
+<style lang="scss" scoped>
+.search-form {
+  :deep(.el-form-item) {
+    margin-bottom: 12px;
+  }
 }
 
-.page-title {
-  margin: 0 0 4px;
-  font-size: 20px;
+.table-title {
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 22px;
   color: var(--el-text-color-primary);
 }
 
-.page-desc {
-  margin: 0;
+.table-desc {
+  margin: 2px 0 0;
   font-size: 13px;
+  line-height: 18px;
   color: var(--el-text-color-secondary);
-}
-
-.page-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 16px;
-  align-items: center;
-}
-
-.table-toolbar {
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-}
-
-.filter-form :deep(.el-form-item) {
-  margin-right: 12px;
-  margin-bottom: 0;
-}
-
-.filter-form__select {
-  width: 140px;
-}
-
-.filter-form__line {
-  width: 120px;
-}
-
-.register :deep(.el-card__body) {
-  padding: 0;
-}
-
-.register-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 12px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .order-no {
@@ -539,23 +520,5 @@ onMounted(() => {
   font-family: var(--el-font-family-mono, monospace);
   font-size: 13px;
   font-weight: 600;
-}
-
-@media screen and (width <= 768px) {
-  .page-header {
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .filter-form :deep(.el-form-item) {
-    display: block;
-    margin-right: 0;
-    margin-bottom: 12px;
-  }
-
-  .filter-form__select,
-  .filter-form__line {
-    width: 100%;
-  }
 }
 </style>

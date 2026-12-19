@@ -2,6 +2,10 @@
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { ElMessage, type FormInstance, type FormRules } from "element-plus";
 import dayjs from "dayjs";
+import type { PaginationProps } from "@pureadmin/table";
+import { PureTableBar } from "@/components/RePureTableBar";
+import { useRenderIcon } from "@/components/ReIcon/src/hooks";
+import { useUserStoreHook } from "@/store/modules/user";
 import {
   createProductionLog,
   getProductionLogs,
@@ -10,8 +14,6 @@ import {
   type WorkOrderItem,
   type WorkOrderStatus
 } from "@/api/ai";
-import { useRenderIcon } from "@/components/ReIcon/src/hooks";
-import { useUserStoreHook } from "@/store/modules/user";
 
 import Search from "~icons/ri/search-line";
 import Restart from "~icons/ri/restart-line";
@@ -27,19 +29,19 @@ const isAdmin = computed(() =>
 
 const orders = ref<WorkOrderItem[]>([]);
 const loading = ref(false);
-const total = ref(0);
-const page = ref(1);
-const pageSize = ref(10);
+const formRef = ref<FormInstance>();
+
+const pagination = reactive<PaginationProps>({
+  total: 0,
+  pageSize: 10,
+  currentPage: 1,
+  background: true,
+  pageSizes: [10, 20, 50]
+});
 
 const filterForm = reactive({ keyword: "", production_line: "" });
 const appliedKeyword = ref("");
 const appliedLine = ref("");
-
-watch(page, () => void loadOrders());
-watch(pageSize, () => {
-  if (page.value !== 1) page.value = 1;
-  else void loadOrders();
-});
 
 function readableError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message;
@@ -53,13 +55,21 @@ async function loadOrders(silent = false) {
       keyword: appliedKeyword.value || undefined,
       status: "in_progress" as WorkOrderStatus,
       production_line: appliedLine.value || undefined,
-      page: page.value,
-      page_size: pageSize.value
+      page: pagination.currentPage,
+      page_size: pagination.pageSize
     });
     orders.value = result.data;
-    total.value = result.total;
-    if (orders.value.length === 0 && total.value > 0 && page.value > 1) {
-      page.value = Math.max(1, Math.ceil(total.value / pageSize.value));
+    pagination.total = result.total;
+    if (
+      orders.value.length === 0 &&
+      pagination.total > 0 &&
+      pagination.currentPage > 1
+    ) {
+      pagination.currentPage = Math.max(
+        1,
+        Math.ceil(pagination.total / pagination.pageSize)
+      );
+      return loadOrders(silent);
     }
   } catch (error) {
     if (!silent) ElMessage.error(readableError(error));
@@ -71,28 +81,74 @@ async function loadOrders(silent = false) {
 function applyFilters() {
   appliedKeyword.value = filterForm.keyword.trim();
   appliedLine.value = filterForm.production_line.trim();
-  if (page.value !== 1) page.value = 1;
-  else void loadOrders();
+  pagination.currentPage = 1;
+  void loadOrders();
 }
 
 function resetFilters() {
-  filterForm.keyword = "";
-  filterForm.production_line = "";
+  formRef.value?.resetFields();
   appliedKeyword.value = "";
   appliedLine.value = "";
-  if (page.value !== 1) page.value = 1;
-  else void loadOrders();
+  pagination.currentPage = 1;
+  void loadOrders();
 }
 
-const canReset = computed(
-  () =>
-    Boolean(appliedKeyword.value || appliedLine.value) ||
-    Boolean(filterForm.keyword || filterForm.production_line)
-);
+function handleSizeChange(val: number) {
+  pagination.pageSize = val;
+  pagination.currentPage = 1;
+  void loadOrders();
+}
+
+function handleCurrentChange(val: number) {
+  pagination.currentPage = val;
+  void loadOrders();
+}
 
 function formatProgress(row: WorkOrderItem): string {
   return `${row.completed_quantity ?? 0}/${Number(row.quantity)} ${row.unit}`;
 }
+
+const orderColumns: TableColumnList = [
+  { label: "工单号", prop: "work_order_no", slot: "work_order_no" },
+  { label: "产品", prop: "product_name", slot: "product" },
+  { label: "进度", prop: "completed_quantity", slot: "progress" },
+  {
+    label: "产线",
+    prop: "production_line",
+    formatter: row => row.production_line || "—"
+  },
+  {
+    label: "负责人",
+    prop: "assignee_name",
+    formatter: row => row.assignee_name || "—"
+  },
+  {
+    label: "计划完成",
+    prop: "planned_end",
+    formatter: row => formatDate(row.planned_end)
+  },
+  { label: "操作", fixed: "right", slot: "operation" }
+];
+
+const logColumns: TableColumnList = [
+  {
+    label: "报工时间",
+    prop: "created_at",
+    formatter: row => formatDate(row.created_at)
+  },
+  { label: "工单号", prop: "work_order_no", slot: "work_order_no" },
+  {
+    label: "数量",
+    prop: "quantity",
+    formatter: row => `${Number(row.quantity)} 件`
+  },
+  {
+    label: "报工人",
+    prop: "reporter_name",
+    formatter: row => row.reporter_name || "—"
+  },
+  { label: "备注", prop: "remark", formatter: row => row.remark || "—" }
+];
 
 function canReport(row: WorkOrderItem): boolean {
   return isAdmin.value || userStore.username === row.assignee_name;
@@ -197,167 +253,142 @@ onMounted(() => {
 
 <template>
   <div class="mes-page">
-    <header class="page-header">
-      <div class="page-heading">
-        <h2 class="page-title">生产报工</h2>
-        <p class="page-desc">对进行中的工单进行完工报工，记录生产数量。</p>
-      </div>
-    </header>
-
     <el-tabs v-model="historyTab" class="page-tabs">
       <!-- ── 待报工 ── -->
       <el-tab-pane label="待报工" name="pending">
-        <el-card shadow="never" class="register">
-          <div class="table-toolbar">
-            <el-form
-              :inline="true"
-              class="filter-form"
-              @submit.prevent="applyFilters"
+        <el-form
+          ref="formRef"
+          :inline="true"
+          :model="filterForm"
+          class="search-form bg-bg_color w-full overflow-auto pl-8 pt-3"
+          @submit.prevent="applyFilters"
+        >
+          <el-form-item label="关键词" prop="keyword">
+            <el-input
+              v-model="filterForm.keyword"
+              placeholder="工单号 / 产品编码 / 名称"
+              clearable
+              :prefix-icon="useRenderIcon(Search)"
+              class="w-55!"
+              @keyup.enter="applyFilters"
+            />
+          </el-form-item>
+          <el-form-item label="产线" prop="production_line">
+            <el-input
+              v-model="filterForm.production_line"
+              placeholder="请输入产线"
+              clearable
+              class="w-42.5!"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              :icon="useRenderIcon(Search)"
+              :loading="loading"
+              @click="applyFilters"
             >
-              <el-form-item label="关键词">
-                <el-input
-                  v-model="filterForm.keyword"
-                  class="filter-form__input"
-                  clearable
-                  placeholder="工单号 / 产品编码 / 名称"
-                  :prefix-icon="useRenderIcon(Search)"
-                  @keyup.enter="applyFilters"
-                />
-              </el-form-item>
-              <el-form-item label="产线">
-                <el-input
-                  v-model="filterForm.production_line"
-                  class="filter-form__line"
-                  clearable
-                  placeholder="产线"
-                />
-              </el-form-item>
-              <el-form-item>
-                <el-button
-                  :icon="useRenderIcon(Restart)"
-                  :disabled="!canReset"
-                  @click="resetFilters"
-                >
-                  重置
-                </el-button>
-                <el-button
-                  type="primary"
-                  :icon="useRenderIcon(Search)"
-                  @click="applyFilters"
-                >
-                  搜索
-                </el-button>
-              </el-form-item>
-            </el-form>
-          </div>
+              搜索
+            </el-button>
+            <el-button :icon="useRenderIcon(Restart)" @click="resetFilters">
+              重置
+            </el-button>
+          </el-form-item>
+        </el-form>
 
-          <el-table
-            v-loading="loading"
-            :data="orders"
-            row-key="id"
-            size="default"
-          >
-            <el-table-column label="工单号">
-              <template #default="{ row }">
+        <PureTableBar :columns="orderColumns" @refresh="loadOrders">
+          <template #title>
+            <div>
+              <p class="table-title">生产报工</p>
+              <p class="table-desc">
+                对进行中的工单进行完工报工，记录生产数量。
+              </p>
+            </div>
+          </template>
+          <template #default="{ size, dynamicColumns }">
+            <pure-table
+              row-key="id"
+              align-whole="center"
+              table-layout="auto"
+              :loading="loading"
+              :size="size"
+              adaptive
+              :adaptiveConfig="{ offsetBottom: 108 }"
+              :data="orders"
+              :columns="dynamicColumns"
+              :pagination="{ ...pagination, size }"
+              :header-cell-style="{
+                background: 'var(--el-fill-color-light)',
+                color: 'var(--el-text-color-primary)'
+              }"
+              @page-size-change="handleSizeChange"
+              @page-current-change="handleCurrentChange"
+            >
+              <template #work_order_no="{ row }">
                 <span class="mono">{{ row.work_order_no }}</span>
               </template>
-            </el-table-column>
-            <el-table-column label="产品">
-              <template #default="{ row }">
+              <template #product="{ row }">
                 {{ row.product_name }}（{{ row.product_code }}）
               </template>
-            </el-table-column>
-            <el-table-column label="进度">
-              <template #default="{ row }">
+              <template #progress="{ row }">
                 <span class="mono">{{ formatProgress(row) }}</span>
               </template>
-            </el-table-column>
-            <el-table-column label="产线">
-              <template #default="{ row }">
-                {{ row.production_line || "—" }}
-              </template>
-            </el-table-column>
-            <el-table-column label="负责人">
-              <template #default="{ row }">
-                {{ row.assignee_name || "—" }}
-              </template>
-            </el-table-column>
-            <el-table-column label="计划完成">
-              <template #default="{ row }">{{
-                formatDate(row.planned_end)
-              }}</template>
-            </el-table-column>
-            <el-table-column label="操作">
-              <template #default="{ row }">
+              <template #operation="{ row }">
                 <el-button
                   v-if="canReport(row)"
                   type="primary"
                   link
+                  :size="size"
                   @click="openReport(row)"
                 >
                   报工
                 </el-button>
                 <span v-else class="no-perm">仅负责人可报工</span>
               </template>
-            </el-table-column>
-            <template #empty>
-              <el-empty description="没有进行中的工单" />
-            </template>
-          </el-table>
-
-          <footer class="register-footer">
-            <el-pagination
-              v-model:current-page="page"
-              v-model:page-size="pageSize"
-              background
-              :page-sizes="[10, 20, 50]"
-              :total="total"
-              layout="sizes, prev, pager, next"
-            />
-          </footer>
-        </el-card>
+              <template #empty>
+                <el-empty description="没有进行中的工单" />
+              </template>
+            </pure-table>
+          </template>
+        </PureTableBar>
       </el-tab-pane>
 
       <!-- ── 报工记录 ── -->
       <el-tab-pane label="报工记录" name="history">
-        <el-card shadow="never" class="register">
-          <div v-if="logs.length" class="log-summary">
-            累计完工：<strong>{{ logsTotalQty }}</strong> 件（进行中工单）
-          </div>
-          <el-table
-            v-loading="logsLoading"
-            :data="logs"
-            row-key="id"
-            size="default"
-          >
-            <el-table-column label="报工时间">
-              <template #default="{ row }">
-                {{ formatDate(row.created_at) }}
-              </template>
-            </el-table-column>
-            <el-table-column label="工单号">
-              <template #default="{ row }">
+        <PureTableBar :columns="logColumns" @refresh="loadHistory">
+          <template #title>
+            <div>
+              <p class="table-title">报工记录</p>
+              <p v-if="logs.length" class="table-desc">
+                累计完工：<strong>{{ logsTotalQty }}</strong> 件（进行中工单）
+              </p>
+            </div>
+          </template>
+          <template #default="{ size, dynamicColumns }">
+            <pure-table
+              row-key="id"
+              align-whole="center"
+              table-layout="auto"
+              :loading="logsLoading"
+              :size="size"
+              adaptive
+              :adaptiveConfig="{ offsetBottom: 108 }"
+              :data="logs"
+              :columns="dynamicColumns"
+              :header-cell-style="{
+                background: 'var(--el-fill-color-light)',
+                color: 'var(--el-text-color-primary)'
+              }"
+            >
+              <template #work_order_no="{ row }">
                 <span class="mono">{{ row.work_order_no }}</span>
               </template>
-            </el-table-column>
-            <el-table-column label="数量">
-              <template #default="{ row }">
-                {{ Number(row.quantity) }} 件
+              <template #empty>
+                <el-empty description="暂无报工记录" />
               </template>
-            </el-table-column>
-            <el-table-column label="报工人">
-              <template #default="{ row }">
-                {{ row.reporter_name || "—" }}
-              </template>
-            </el-table-column>
-            <el-table-column label="备注">
-              <template #default="{ row }">{{ row.remark || "—" }}</template>
-            </el-table-column>
-            <template #empty>
-              <el-empty description="暂无报工记录" />
-            </template>
-          </el-table>
-        </el-card>
+            </pure-table>
+          </template>
+        </PureTableBar>
       </el-tab-pane>
     </el-tabs>
 
@@ -404,59 +435,30 @@ onMounted(() => {
   </div>
 </template>
 
-<style scoped>
-.page-header {
-  display: flex;
-  gap: 24px;
-  align-items: flex-start;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.page-title {
-  margin: 0 0 4px;
-  font-size: 20px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.page-desc {
-  margin: 0;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-}
-
+<style lang="scss" scoped>
 .page-tabs {
   margin-top: 0;
 }
 
-.table-toolbar {
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+.search-form {
+  :deep(.el-form-item) {
+    margin-bottom: 12px;
+  }
 }
 
-.filter-form :deep(.el-form-item) {
-  margin-right: 12px;
-  margin-bottom: 0;
+.table-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--el-text-color-primary);
 }
 
-.filter-form__input {
-  width: 220px;
-}
-
-.filter-form__line {
-  width: 120px;
-}
-
-.register :deep(.el-card__body) {
-  padding: 0;
-}
-
-.register-footer {
-  display: flex;
-  justify-content: flex-end;
-  padding: 12px 16px;
-  border-top: 1px solid var(--el-border-color-lighter);
+.table-desc {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--el-text-color-secondary);
 }
 
 .mono {
@@ -467,12 +469,6 @@ onMounted(() => {
 .no-perm {
   font-size: 12px;
   color: var(--el-text-color-secondary);
-}
-
-.log-summary {
-  padding: 14px 20px 0;
-  font-size: 13px;
-  color: var(--el-text-color-regular);
 }
 
 .report-order-info {
