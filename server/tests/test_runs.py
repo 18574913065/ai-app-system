@@ -9,6 +9,7 @@ import uvicorn
 from httpx import AsyncClient
 
 from app.agent import graph, tools
+from app.api.runs import sanitize_citations, used_sources
 from app.main import app
 from app.services.runs import run_registry
 from tests.conftest import (
@@ -418,6 +419,26 @@ def patch_write_execute(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
 
     monkeypatch.setattr("app.agent.tools.execute_tool", fake_execute)
     return calls
+
+
+def test_used_sources_only_keeps_cited_sources():
+    sources = [
+        {"chunk_id": index, "filename": f"{index}.pdf", "snippet": "x"}
+        for index in range(1, 6)
+    ]
+    used = used_sources("依据 [2] 和 [4]，忽略 [9]", sources)
+    assert [(item["ref_index"], item["chunk_id"]) for item in used] == [
+        (2, 2),
+        (4, 4),
+    ]
+    assert used_sources("没有引用标记", sources) == []
+
+
+def test_sanitize_citations_removes_out_of_range_markers():
+    sources = [{"chunk_id": 1}, {"chunk_id": 2}]
+    assert sanitize_citations("见 [1] 与 [2]，[3][0]忽略", sources) == (
+        "见 [1] 与 [2]，忽略"
+    )
 
 
 async def test_write_tool_pauses_and_reject_does_not_execute(

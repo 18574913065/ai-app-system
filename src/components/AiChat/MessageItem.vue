@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, ref } from "vue";
 import MarkdownRenderer from "./MarkdownRenderer.vue";
 import SourceList from "./SourceList.vue";
 import ToolCallList from "./ToolCallList.vue";
@@ -9,11 +10,22 @@ import Refresh from "~icons/ri/refresh-line";
 
 defineOptions({ name: "AiMessageItem" });
 
-defineProps<{ message: ChatMessage }>();
+const props = defineProps<{ message: ChatMessage }>();
 const emit = defineEmits<{
   retry: [];
   confirm: [decision: "accept" | "reject"];
 }>();
+
+const sourceListRef = ref<InstanceType<typeof SourceList>>();
+const citationNumbers = computed(() =>
+  (props.message.sources ?? []).map(
+    (source, index) => source.ref_index ?? index + 1
+  )
+);
+
+function handleCitationClick(number: number) {
+  sourceListRef.value?.focusRef(number);
+}
 </script>
 
 <template>
@@ -34,6 +46,8 @@ const emit = defineEmits<{
           <MarkdownRenderer
             :content="message.content"
             :streaming="message.status === 'streaming'"
+            :citations="citationNumbers"
+            @citation-click="handleCitationClick"
           />
           <span v-if="message.status === 'streaming'" class="typing-cursor" />
         </template>
@@ -47,6 +61,7 @@ const emit = defineEmits<{
       />
       <SourceList
         v-if="message.role === 'assistant' && message.sources?.length"
+        ref="sourceListRef"
         :sources="message.sources"
       />
       <div class="meta">

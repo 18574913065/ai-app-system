@@ -18,6 +18,7 @@ from app.core.deps import CurrentUser
 from app.core.rate_limit import ai_rate_limiter
 from app.core.security import utc_now
 from app.db.session import SessionLocal
+from app.knowledge.retrieval import build_search_query
 from app.knowledge.search import search_knowledge
 from app.models.conversation import (
     DEFAULT_CONVERSATION_TITLE,
@@ -47,14 +48,33 @@ ERROR_CODES = {
 CITATION_PATTERN = re.compile(r"\[(\d+)\]")
 
 
+def sanitize_citations(
+    content: str, sources: list[dict[str, Any]]
+) -> str:
+    """删掉回答中不存在的引用编号，避免模型沿用历史编号或凭空编号。"""
+    count = len(sources)
+
+    def replace(match: re.Match[str]) -> str:
+        number = int(match.group(1))
+        return match.group(0) if 1 <= number <= count else ""
+
+    return CITATION_PATTERN.sub(replace, content)
+
+
 def used_sources(
     content: str, sources: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """只有回答里实际出现 [n] 引用时才返回来源。"""
-    cited = {int(match) for match in CITATION_PATTERN.findall(content)}
+    """只返回回答里实际引用了的 [n] 来源，并保留原引用编号。"""
+    cited = sorted({int(match) for match in CITATION_PATTERN.findall(content)})
     if not cited:
         return []
-    return sources
+    used: list[dict[str, Any]] = []
+    for number in cited:
+        if 1 <= number <= len(sources):
+            item = dict(sources[number - 1])
+            item["ref_index"] = number
+            used.append(item)
+    return used
 
 
 def format_sse(event: str, data: dict, event_id: int) -> str:
@@ -425,7 +445,7 @@ async def stream_sse(
         producer.cancel()
         await asyncio.gather(producer, return_exceptions=True)
         await run_registry.remove(run_id)
-        final_content = "".join(content_parts)
+        final_content = sanitize_citations("".join(content_parts), sources)
         final_sources = used_sources(final_content, sources)
         await persist_run(
             run_id=run_id,
@@ -467,7 +487,9 @@ async def stream_run(
     sources: list[dict[str, Any]] = []
     try:
         async with SessionLocal() as session:
-            sources = await search_knowledge(session, content)
+            sources = await search_knowledge(
+                session, build_search_query(content, history)
+            )
     except Exception:
         logger.exception("知识库检索失败", extra={"run_id": run_id})
     handle = await run_registry.register(run_id, user.id)

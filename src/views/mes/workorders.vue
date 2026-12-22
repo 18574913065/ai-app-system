@@ -230,7 +230,7 @@ const columns: TableColumnList = [
     prop: "assignee_name",
     formatter: row => row.assignee_name || "—"
   },
-  { label: "操作", fixed: "right", slot: "operation" }
+  { label: "操作", fixed: "right", slot: "operation", width: 190 }
 ];
 
 // ── 工单详情 ──────────────────────────────────────────────────────────────────

@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     knowledge_chunk_overlap: int = Field(default=110, ge=0, le=500)
     knowledge_keyword_candidate_k: int = Field(default=20, ge=1, le=100)
     knowledge_rrf_k: int = Field(default=60, ge=1, le=200)
+    knowledge_min_rerank_score: float = Field(default=0.05, ge=0, le=1)
 
     @field_validator("token_timezone")
     @classmethod

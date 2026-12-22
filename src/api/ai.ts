@@ -16,6 +16,8 @@ export interface ChatSource {
   page: number | null;
   snippet: string;
   similarity: number;
+  rerank_score?: number;
+  ref_index?: number;
 }
 
 export interface ChatToolCall {

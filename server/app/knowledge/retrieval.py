@@ -16,10 +16,27 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 
 logger = logging.getLogger(__name__)
 
-# 工单号、设备型号这类精确词直接切出来做关键词召回。
+# 工单号、设备型号这类精确词才走关键词召回，避免中文泛词误命中大文档。
 TERM_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9\-_/]*")
-CJK_PATTERN = re.compile(r"[^\u4e00-\u9fff]+")
 MAX_KEYWORD_TERMS = 8
+FOLLOW_UP_HINTS = (
+    "它",
+    "这个",
+    "那个",
+    "这些",
+    "那些",
+    "相关",
+    "还有",
+    "另外",
+    "呢",
+    "是否",
+    "有没有",
+    "哪个",
+    "哪些",
+    "最",
+    "再",
+)
+MAX_CONTEXT_CHARS = 120
 
 
 def dialect_name(session: AsyncSession) -> str:
@@ -29,17 +46,31 @@ def dialect_name(session: AsyncSession) -> str:
 
 
 def keyword_terms(query: str) -> list[str]:
-    """抽取关键词：优先进型号/工单号，否则退化为中文二元组。"""
+    """抽取工单号、设备型号等精确词；纯中文问句交给向量语义召回。"""
     text = query.strip()
     if not text:
         return []
-    tokens = [item for item in TERM_PATTERN.findall(text) if len(item) >= 3]
-    if tokens:
-        return tokens[:MAX_KEYWORD_TERMS]
-    cjk = CJK_PATTERN.sub("", text)
-    return [cjk[index : index + 2] for index in range(len(cjk) - 1)][
+    return [item for item in TERM_PATTERN.findall(text) if len(item) >= 3][
         :MAX_KEYWORD_TERMS
     ]
+
+
+def build_search_query(content: str, history: list[Any]) -> str:
+    """追问时拼接上一轮用户问题，避免“有没有审批相关的”丢失主体。"""
+    text = content.strip()
+    if not text or len(text) > 30:
+        return text
+    if not any(hint in text for hint in FOLLOW_UP_HINTS):
+        return text
+    previous = ""
+    for message in reversed(history):
+        if getattr(message, "role", None) == "user":
+            previous = str(getattr(message, "content", "")).strip()
+            if previous:
+                break
+    if not previous or previous == text:
+        return text
+    return f"{previous[:MAX_CONTEXT_CHARS]} {text}"
 
 
 class ChunkRetriever(BaseRetriever):
@@ -203,4 +234,13 @@ async def search_knowledge_fusion(
         candidate = dict(node.node.metadata)
         candidate["similarity"] = round(similarity, 4)
         candidates.append(candidate)
-    return await rerank_sources(query, candidates, limit)
+    reranked = await rerank_sources(query, candidates, limit)
+    if settings.rerank_enabled:
+        # 重排后过滤低分结果，宁可少返回也不把无关大文档当来源。
+        reranked = [
+            item
+            for item in reranked
+            if float(item.get("rerank_score", 1.0))
+            >= settings.knowledge_min_rerank_score
+        ]
+    return reranked

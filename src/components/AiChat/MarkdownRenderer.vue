@@ -10,9 +10,12 @@ const props = withDefaults(
   defineProps<{
     content: string;
     streaming?: boolean;
+    citations?: number[];
   }>(),
-  { streaming: false }
+  { streaming: false, citations: () => [] }
 );
+
+const emit = defineEmits<{ citationClick: [number: number] }>();
 
 const container = ref<HTMLElement>();
 const html = ref("");
@@ -51,20 +54,80 @@ async function enhanceCodeBlocks() {
   );
 }
 
+/** 把回答中的 [n] 转成可点击引用标记，仅处理实际存在的来源编号。 */
+function enhanceCitations() {
+  const root = container.value;
+  if (!root || props.streaming || !props.citations.length) return;
+  const allowed = new Set(props.citations);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    if (!node.nodeValue || !/\[\d+\]/.test(node.nodeValue)) continue;
+    const parent = node.parentElement;
+    if (!parent || parent.closest("pre, code, a, button")) continue;
+    nodes.push(node);
+  }
+  for (const node of nodes) {
+    const text = node.nodeValue ?? "";
+    const fragment = document.createDocumentFragment();
+    let lastIndex = 0;
+    for (const match of text.matchAll(/\[(\d+)\]/g)) {
+      const number = Number(match[1]);
+      if (!allowed.has(number)) continue;
+      const start = match.index ?? 0;
+      if (start > lastIndex) {
+        fragment.append(text.slice(lastIndex, start));
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "citation-ref";
+      button.dataset.citation = String(number);
+      button.setAttribute("aria-label", `查看引用来源 ${number}`);
+      button.textContent = `[${number}]`;
+      fragment.append(button);
+      lastIndex = start + match[0].length;
+    }
+    if (lastIndex === 0) continue;
+    if (lastIndex < text.length) fragment.append(text.slice(lastIndex));
+    node.replaceWith(fragment);
+  }
+}
+
+function onContainerClick(event: MouseEvent) {
+  const target = (
+    event.target as HTMLElement | null
+  )?.closest<HTMLButtonElement>("button[data-citation]");
+  if (!target) return;
+  const number = Number(target.dataset.citation);
+  if (Number.isInteger(number)) emit("citationClick", number);
+}
+
 async function render() {
   const seq = ++renderSeq;
   html.value = DOMPurify.sanitize(md.render(props.content));
   await nextTick();
+  if (seq !== renderSeq) return;
+  enhanceCitations();
   // 流式过程中不做代码高亮，避免每次增量都触发 Shiki 渲染。
-  if (props.streaming || seq !== renderSeq) return;
+  if (props.streaming) return;
   await enhanceCodeBlocks();
 }
 
-watch(() => [props.content, props.streaming], render, { immediate: true });
+watch(
+  () => [props.content, props.streaming, props.citations.join(",")],
+  render,
+  { immediate: true }
+);
 </script>
 
 <template>
-  <div ref="container" class="md-body" v-html="html" />
+  <div
+    ref="container"
+    class="md-body"
+    @click="onContainerClick"
+    v-html="html"
+  />
 </template>
 
 <style scoped>
@@ -189,5 +252,35 @@ watch(() => [props.content, props.streaming], render, { immediate: true });
 
 :global(html.dark) .md-body :deep(.shiki span) {
   color: var(--shiki-dark);
+}
+
+.md-body :deep(.citation-ref) {
+  padding: 0 3px;
+  margin: 0 1px;
+  font-family: inherit;
+  font-size: 0.78em;
+  line-height: 1.4;
+  vertical-align: super;
+  color: var(--el-color-primary);
+  cursor: pointer;
+  background: var(--el-color-primary-light-9);
+  border: none;
+  border-radius: 4px;
+  transition: background-color 0.2s;
+}
+
+.md-body :deep(.citation-ref:hover) {
+  background: var(--el-color-primary-light-7);
+}
+
+.md-body :deep(.citation-ref:focus-visible) {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-body :deep(.citation-ref) {
+    transition: none;
+  }
 }
 </style>

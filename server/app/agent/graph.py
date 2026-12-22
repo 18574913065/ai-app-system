@@ -81,7 +81,8 @@ class ToolConfirmEvent:
 
 
 KNOWLEDGE_INSTRUCTION = """以下是从内部知识库检索到的资料，仅用于通用知识问答，用 [1][2] 这样的编号标注引用来源。
-重要：涉及工单、设备、报工等 MES 业务数据的查询，必须调用对应业务工具获取实时数据，不要依据本资料回答，也不要因为本资料找不到就回答无法查询。不要复述这段说明。"""
+重要：涉及工单、设备、报工等 MES 业务数据的查询，必须调用对应业务工具获取实时数据，不要依据本资料回答，也不要因为本资料找不到就回答无法查询。不要复述这段说明。
+引用规则：只能引用本轮下列资料中实际存在的编号，不得沿用历史回答中的编号；本轮资料与问题无关或没有依据时不要标注引用，直接说明资料未覆盖。"""
 
 BUSINESS_TERMS = (
     "工单",
@@ -245,10 +246,16 @@ def build_messages(
         {"role": "system", "content": SYSTEM_PROMPT}
     ]
     if sources:
+        count = len(sources)
         messages.append(
             {
                 "role": "system",
-                "content": f"{KNOWLEDGE_INSTRUCTION}\n\n{format_sources(sources)}",
+                "content": (
+                    f"{KNOWLEDGE_INSTRUCTION}\n"
+                    f"本轮资料编号范围为 [1] 到 [{count}]，回答中只能出现这些编号，"
+                    "禁止出现超出范围的编号；资料无法回答时直接说明资料未覆盖，不要标注引用。\n\n"
+                    f"{format_sources(sources)}"
+                ),
             }
         )
     messages.extend(trim_history(history))
