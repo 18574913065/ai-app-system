@@ -1,0 +1,53 @@
+# 单机部署编排：web（前端 + Nginx 反代）→ api（FastAPI）→ db（PostgreSQL + pgvector）
+# 启动前将 server/.env.docker.example 复制为 server/.env.docker 并填写配置
+services:
+  db:
+    image: pgvector/pgvector:pg16 # 含 pgvector 扩展的 PostgreSQL
+    env_file: ./server/.env.docker # 读取 POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB
+    restart: unless-stopped
+    volumes:
+      - db_data:/var/lib/postgresql/data # 数据库文件持久化
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"] # 探测数据库可连接
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./server # 后端镜像：server/Dockerfile
+    env_file: ./server/.env.docker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy # 等数据库健康后再启动
+    expose:
+      - "8000" # 仅容器网络内开放，由 web 反代访问
+    volumes:
+      - uploads_data:/app/data/uploads # 知识库上传文件持久化
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s # 预留启动和数据库迁移时间
+
+  web:
+    build: . # 前端镜像：根目录 Dockerfile（Vite 构建 + Nginx）
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy # 等后端健康后再启动
+    # 仅绑定本机回环，公开部署时通过前置 Caddy/Nginx 暴露 80/443 与 HTTPS。
+    ports:
+      - "127.0.0.1:8080:80"
+
+# 命名卷：docker compose down 保留，down -v 会清空数据
+volumes:
+  db_data:
+  uploads_data:

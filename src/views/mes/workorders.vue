@@ -1,0 +1,978 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from "vue";
+import {
+  ElMessage,
+  ElMessageBox,
+  type FormInstance,
+  type FormRules
+} from "element-plus";
+import dayjs from "dayjs";
+import type { PaginationProps } from "@pureadmin/table";
+import { PureTableBar } from "@/components/RePureTableBar";
+import {
+  createWorkOrder,
+  deleteWorkOrder,
+  getEquipments,
+  getProductionLogs,
+  getWorkOrder,
+  getWorkOrderAssignees,
+  getWorkOrderHistory,
+  getWorkOrders,
+  updateWorkOrder,
+  type EquipmentItem,
+  type WorkOrderAssignee,
+  type WorkOrderHistoryItem,
+  type WorkOrderItem,
+  type WorkOrderPriority,
+  type WorkOrderStatus
+} from "@/api/ai";
+import { useRenderIcon } from "@/components/ReIcon/src/hooks";
+
+import Plus from "~icons/ri/add-line";
+import Search from "~icons/ri/search-line";
+import Restart from "~icons/ri/restart-line";
+
+defineOptions({ name: "MesWorkOrders" });
+
+type TagType = "primary" | "success" | "info" | "warning" | "danger";
+
+// ── 工单常量 ──────────────────────────────────────────────────────────────────
+
+const statusOptions: { value: WorkOrderStatus; label: string }[] = [
+  { value: "draft", label: "草稿" },
+  { value: "released", label: "已下达" },
+  { value: "in_progress", label: "生产中" },
+  { value: "completed", label: "已完工" },
+  { value: "closed", label: "已关闭" }
+];
+const statusLabels: Record<WorkOrderStatus, string> = {
+  draft: "草稿",
+  released: "已下达",
+  in_progress: "生产中",
+  completed: "已完工",
+  closed: "已关闭"
+};
+const statusTagTypes: Record<WorkOrderStatus, TagType> = {
+  draft: "info",
+  released: "primary",
+  in_progress: "warning",
+  completed: "success",
+  closed: "info"
+};
+const priorityLabels: Record<WorkOrderPriority, string> = {
+  low: "低",
+  normal: "普通",
+  high: "高",
+  urgent: "紧急"
+};
+const priorityTagTypes: Record<WorkOrderPriority, TagType> = {
+  low: "info",
+  normal: "primary",
+  high: "warning",
+  urgent: "danger"
+};
+const nextStatusMap: Record<
+  WorkOrderStatus,
+  { status: WorkOrderStatus; label: string } | null
+> = {
+  draft: { status: "released", label: "下达" },
+  released: { status: "in_progress", label: "开工" },
+  in_progress: { status: "completed", label: "完工" },
+  completed: { status: "closed", label: "关闭" },
+  closed: null
+};
+const historyLabels: Record<string, string> = {
+  "work_order.create": "创建工单",
+  "work_order.update": "修改工单",
+  "work_order.status": "状态流转",
+  "work_order.assign": "指派负责人",
+  "work_order.production_log": "生产报工"
+};
+
+// ── 工单列表 ──────────────────────────────────────────────────────────────────
+
+const orders = ref<WorkOrderItem[]>([]);
+const loading = ref(false);
+const filterFormRef = ref<FormInstance>();
+
+const pagination = reactive<PaginationProps>({
+  total: 0,
+  pageSize: 10,
+  currentPage: 1,
+  background: true,
+  pageSizes: [10, 20, 50]
+});
+
+const filterForm = reactive({
+  keyword: "",
+  status: "" as WorkOrderStatus | "",
+  production_line: "",
+  dateRange: null as [string, string] | null
+});
+const appliedKeyword = ref("");
+const appliedStatus = ref<WorkOrderStatus | "">("");
+const appliedLine = ref("");
+const appliedFrom = ref<string>();
+const appliedTo = ref<string>();
+
+function readableError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return "操作失败，请稍后重试";
+}
+
+async function loadOrders(silent = false) {
+  if (!silent) loading.value = true;
+  try {
+    const result = await getWorkOrders({
+      keyword: appliedKeyword.value || undefined,
+      status: appliedStatus.value || undefined,
+      production_line: appliedLine.value || undefined,
+      date_from: appliedFrom.value,
+      date_to: appliedTo.value,
+      page: pagination.currentPage,
+      page_size: pagination.pageSize
+    });
+    orders.value = result.data;
+    pagination.total = result.total;
+    if (
+      orders.value.length === 0 &&
+      pagination.total > 0 &&
+      pagination.currentPage > 1
+    ) {
+      pagination.currentPage = Math.max(
+        1,
+        Math.ceil(pagination.total / pagination.pageSize)
+      );
+      return loadOrders(silent);
+    }
+  } catch (error) {
+    if (!silent) ElMessage.error(readableError(error));
+  } finally {
+    if (!silent) loading.value = false;
+  }
+}
+
+function applyFilters() {
+  appliedKeyword.value = filterForm.keyword.trim();
+  appliedStatus.value = filterForm.status;
+  appliedLine.value = filterForm.production_line.trim();
+  appliedFrom.value = filterForm.dateRange?.[0];
+  appliedTo.value = filterForm.dateRange?.[1];
+  pagination.currentPage = 1;
+  void loadOrders();
+}
+
+function resetFilters() {
+  filterFormRef.value?.resetFields();
+  appliedKeyword.value = "";
+  appliedStatus.value = "";
+  appliedLine.value = "";
+  appliedFrom.value = undefined;
+  appliedTo.value = undefined;
+  pagination.currentPage = 1;
+  void loadOrders();
+}
+
+function handleSizeChange(val: number) {
+  pagination.pageSize = val;
+  pagination.currentPage = 1;
+  void loadOrders();
+}
+
+function handleCurrentChange(val: number) {
+  pagination.currentPage = val;
+  void loadOrders();
+}
+
+const hasFilters = computed(() =>
+  Boolean(
+    appliedKeyword.value ||
+      appliedStatus.value ||
+      appliedLine.value ||
+      appliedFrom.value
+  )
+);
+
+function formatDate(value: string | null | undefined): string {
+  return value ? dayjs(value).format("YYYY-MM-DD HH:mm") : "—";
+}
+
+function formatQuantity(row: WorkOrderItem): string {
+  return `${Number(row.quantity)} ${row.unit}`;
+}
+
+function formatProgress(row: WorkOrderItem): string {
+  const done = row.completed_quantity ?? 0;
+  const planned = Number(row.quantity);
+  if (planned <= 0) return "—";
+  return `${done}/${planned} ${row.unit}`;
+}
+
+const columns: TableColumnList = [
+  { label: "工单号", prop: "work_order_no", slot: "work_order_no" },
+  { label: "产品", prop: "product_name", slot: "product" },
+  { label: "数量", prop: "quantity", formatter: row => formatQuantity(row) },
+  { label: "状态", prop: "status", slot: "status" },
+  { label: "优先级", prop: "priority", slot: "priority" },
+  {
+    label: "产线",
+    prop: "production_line",
+    formatter: row => row.production_line || "—"
+  },
+  { label: "进度", prop: "completed_quantity", slot: "progress" },
+  {
+    label: "计划完成",
+    prop: "planned_end",
+    formatter: row => formatDate(row.planned_end)
+  },
+  {
+    label: "负责人",
+    prop: "assignee_name",
+    formatter: row => row.assignee_name || "—"
+  },
+  { label: "操作", fixed: "right", slot: "operation", width: 190 }
+];
+
+// ── 工单详情 ──────────────────────────────────────────────────────────────────
+
+const detailVisible = ref(false);
+const detail = ref<WorkOrderItem | null>(null);
+const detailLoading = ref(false);
+const history = ref<WorkOrderHistoryItem[]>([]);
+
+const nextAction = computed(() =>
+  detail.value ? nextStatusMap[detail.value.status] : null
+);
+
+async function openDetail(row: WorkOrderItem) {
+  detailVisible.value = true;
+  detail.value = row;
+  await loadDetail(row.id);
+}
+
+async function loadDetail(id: number) {
+  detailLoading.value = true;
+  try {
+    const [detailResult, historyResult, logsResult] = await Promise.all([
+      getWorkOrder(id),
+      getWorkOrderHistory(id),
+      getProductionLogs(id)
+    ]);
+    detail.value = detailResult.data;
+    history.value = historyResult.data;
+    totalLogQty.value = Number(logsResult.total_quantity);
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+async function advanceStatus() {
+  if (!detail.value || !nextAction.value) return;
+  const { status, label } = nextAction.value;
+  // 完工前累计报工不足工单数量时，必须显式确认差异；后端会强制校验 confirm_short。
+  const shortQty =
+    status === "completed" && totalLogQty.value < Number(detail.value.quantity);
+  const message = shortQty
+    ? `工单 ${detail.value.work_order_no} 累计报工 ${totalLogQty.value} / ${formatQuantity(detail.value)}，未达工单数量。确认仍要${label}？`
+    : `确认将工单 ${detail.value.work_order_no} ${label}？`;
+  try {
+    await ElMessageBox.confirm(message, `${label}工单`, {
+      type: shortQty ? "error" : "warning",
+      confirmButtonText: label,
+      cancelButtonText: "取消"
+    });
+  } catch {
+    return;
+  }
+  try {
+    await updateWorkOrder(detail.value.id, {
+      status,
+      ...(shortQty ? { confirm_short: true } : {})
+    });
+    ElMessage.success(`已${label}`);
+    await loadOrders(true);
+    if (detail.value) await loadDetail(detail.value.id);
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  }
+}
+
+function historyStatus(item: WorkOrderHistoryItem): string {
+  const after = item.detail?.after as { status?: WorkOrderStatus } | undefined;
+  return after?.status ? statusLabels[after.status] : "";
+}
+
+async function handleDeleteOrder(row: WorkOrderItem) {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除工单 ${row.work_order_no}？删除后不可恢复。`,
+      "删除工单",
+      { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消" }
+    );
+  } catch {
+    return;
+  }
+  try {
+    await deleteWorkOrder(row.id);
+    ElMessage.success("已删除");
+    if (detailVisible.value && detail.value?.id === row.id) {
+      detailVisible.value = false;
+    }
+    await loadOrders(true);
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  }
+}
+
+// ── 工单表单 ──────────────────────────────────────────────────────────────────
+
+const formVisible = ref(false);
+const formRef = ref<FormInstance>();
+const formSubmitting = ref(false);
+const editingId = ref<number | null>(null);
+const editingStatus = ref<WorkOrderStatus | null>(null);
+const assignees = ref<WorkOrderAssignee[]>([]);
+const equipmentOptions = ref<EquipmentItem[]>([]);
+
+/** 可选设备：排除维护中的 */
+const availableEquipments = computed(() =>
+  equipmentOptions.value.filter(eq => eq.status !== "maintenance")
+);
+
+/** 产线选项：从设备数据提取去重 */
+const productionLineOptions = computed(() => {
+  const lines = new Set<string>();
+  for (const eq of equipmentOptions.value) {
+    if (eq.production_line) lines.add(eq.production_line);
+  }
+  return [...lines];
+});
+const form = reactive({
+  product_code: "",
+  product_name: "",
+  quantity: 1,
+  unit: "件",
+  priority: "normal" as WorkOrderPriority,
+  production_line: "",
+  planned_start: "",
+  planned_end: "",
+  assignee_id: null as number | null,
+  equipment_id: null as number | null,
+  remark: ""
+});
+const rules: FormRules = {
+  product_code: [
+    { required: true, message: "请输入产品编码", trigger: "blur" }
+  ],
+  product_name: [
+    { required: true, message: "请输入产品名称", trigger: "blur" }
+  ],
+  quantity: [{ required: true, message: "请输入数量", trigger: "blur" }],
+  unit: [{ required: true, message: "请输入单位", trigger: "blur" }]
+};
+
+const isEditing = computed(() => editingId.value !== null);
+const canEditBase = computed(
+  () => !isEditing.value || editingStatus.value === "draft"
+);
+
+async function loadAssignees() {
+  if (assignees.value.length) return;
+  try {
+    assignees.value = (await getWorkOrderAssignees()).data;
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  }
+}
+
+async function loadEquipmentOptions() {
+  try {
+    const result = await getEquipments({ page_size: 100 });
+    equipmentOptions.value = result.data;
+  } catch {
+    // 加载失败不阻塞表单
+  }
+}
+
+function resetForm() {
+  form.product_code = "";
+  form.product_name = "";
+  form.quantity = 1;
+  form.unit = "件";
+  form.priority = "normal";
+  form.production_line = "";
+  form.planned_start = "";
+  form.planned_end = "";
+  form.assignee_id = null;
+  form.equipment_id = null;
+  form.remark = "";
+}
+
+async function openCreate() {
+  editingId.value = null;
+  editingStatus.value = null;
+  resetForm();
+  formVisible.value = true;
+  await Promise.all([loadAssignees(), loadEquipmentOptions()]);
+}
+
+function openEdit(row: WorkOrderItem) {
+  editingId.value = row.id;
+  editingStatus.value = row.status;
+  form.product_code = row.product_code;
+  form.product_name = row.product_name;
+  form.quantity = Number(row.quantity);
+  form.unit = row.unit;
+  form.priority = row.priority;
+  form.production_line = row.production_line ?? "";
+  form.planned_start = row.planned_start
+    ? dayjs(row.planned_start).format("YYYY-MM-DDTHH:mm:ss")
+    : "";
+  form.planned_end = row.planned_end
+    ? dayjs(row.planned_end).format("YYYY-MM-DDTHH:mm:ss")
+    : "";
+  form.assignee_id = row.assignee_id;
+  form.equipment_id = row.equipment_id;
+  form.remark = row.remark;
+  formVisible.value = true;
+  void Promise.all([loadAssignees(), loadEquipmentOptions()]);
+}
+
+function buildPayload() {
+  const common = {
+    priority: form.priority,
+    production_line: form.production_line.trim() || null,
+    planned_start: form.planned_start || null,
+    planned_end: form.planned_end || null,
+    assignee_id: form.assignee_id,
+    equipment_id: form.equipment_id,
+    remark: form.remark.trim()
+  };
+  if (isEditing.value && !canEditBase.value) return common;
+  return {
+    ...common,
+    product_code: form.product_code.trim(),
+    product_name: form.product_name.trim(),
+    quantity: form.quantity,
+    unit: form.unit.trim()
+  };
+}
+
+async function submitForm() {
+  if (!formRef.value) return;
+  try {
+    await formRef.value.validate();
+  } catch {
+    return;
+  }
+  formSubmitting.value = true;
+  try {
+    if (editingId.value) {
+      await updateWorkOrder(editingId.value, buildPayload());
+      ElMessage.success("已保存");
+    } else {
+      await createWorkOrder(buildPayload());
+      ElMessage.success("已创建工单");
+    }
+    formVisible.value = false;
+    await loadOrders(true);
+    if (detailVisible.value && detail.value) {
+      await loadDetail(detail.value.id);
+    }
+  } catch (error) {
+    ElMessage.error(readableError(error));
+  } finally {
+    formSubmitting.value = false;
+  }
+}
+
+// ── 累计完工 ──────────────────────────────────────────────────────────────────
+
+const totalLogQty = ref<number>(0);
+
+onMounted(() => {
+  void loadOrders();
+});
+</script>
+
+<template>
+  <div class="mes-page">
+    <el-form
+      ref="filterFormRef"
+      :inline="true"
+      :model="filterForm"
+      class="search-form bg-bg_color w-full overflow-auto pl-8 pt-3"
+      @submit.prevent="applyFilters"
+    >
+      <el-form-item label="关键词" prop="keyword">
+        <el-input
+          v-model="filterForm.keyword"
+          placeholder="工单号 / 产品编码 / 名称"
+          clearable
+          :prefix-icon="useRenderIcon(Search)"
+          class="w-55!"
+          @keyup.enter="applyFilters"
+        />
+      </el-form-item>
+      <el-form-item label="状态" prop="status">
+        <el-select
+          v-model="filterForm.status"
+          placeholder="全部状态"
+          clearable
+          class="w-42.5!"
+        >
+          <el-option
+            v-for="item in statusOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="产线" prop="production_line">
+        <el-input
+          v-model="filterForm.production_line"
+          placeholder="请输入产线"
+          clearable
+          class="w-42.5!"
+        />
+      </el-form-item>
+      <el-form-item label="计划完成" prop="dateRange">
+        <el-date-picker
+          v-model="filterForm.dateRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          clearable
+          class="w-60!"
+        />
+      </el-form-item>
+      <el-form-item>
+        <el-button
+          type="primary"
+          :icon="useRenderIcon(Search)"
+          :loading="loading"
+          @click="applyFilters"
+        >
+          搜索
+        </el-button>
+        <el-button :icon="useRenderIcon(Restart)" @click="resetFilters">
+          重置
+        </el-button>
+      </el-form-item>
+    </el-form>
+
+    <PureTableBar :columns="columns" @refresh="loadOrders">
+      <template #title>
+        <div>
+          <p class="table-title">生产工单管理</p>
+          <p class="table-desc">管理生产工单，支持建单、改单、关单。</p>
+        </div>
+      </template>
+      <template #buttons>
+        <el-button
+          v-perms="'mes:workorder:create'"
+          type="primary"
+          :icon="useRenderIcon(Plus)"
+          @click="openCreate"
+        >
+          新建工单
+        </el-button>
+      </template>
+      <template #default="{ size, dynamicColumns }">
+        <pure-table
+          row-key="id"
+          align-whole="center"
+          table-layout="auto"
+          :loading="loading"
+          :size="size"
+          adaptive
+          :adaptiveConfig="{ offsetBottom: 108 }"
+          :data="orders"
+          :columns="dynamicColumns"
+          :pagination="{ ...pagination, size }"
+          :header-cell-style="{
+            background: 'var(--el-fill-color-light)',
+            color: 'var(--el-text-color-primary)'
+          }"
+          @page-size-change="handleSizeChange"
+          @page-current-change="handleCurrentChange"
+        >
+          <template #work_order_no="{ row }">
+            <span class="order-no">{{ row.work_order_no }}</span>
+          </template>
+          <template #product="{ row }">
+            {{ row.product_name }}（{{ row.product_code }}）
+          </template>
+          <template #status="{ row }">
+            <el-tag size="small" :type="statusTagTypes[row.status]">
+              {{ statusLabels[row.status] }}
+            </el-tag>
+          </template>
+          <template #priority="{ row }">
+            <el-tag
+              size="small"
+              effect="plain"
+              :type="priorityTagTypes[row.priority]"
+            >
+              {{ priorityLabels[row.priority] }}
+            </el-tag>
+          </template>
+          <template #progress="{ row }">
+            <span class="progress-text">{{ formatProgress(row) }}</span>
+          </template>
+          <template #operation="{ row }">
+            <el-button
+              link
+              type="primary"
+              :size="size"
+              @click="openDetail(row)"
+            >
+              详情
+            </el-button>
+            <el-button
+              v-if="['draft', 'released'].includes(row.status)"
+              v-perms="'mes:workorder:edit'"
+              link
+              type="primary"
+              :size="size"
+              @click="openEdit(row)"
+            >
+              编辑
+            </el-button>
+            <el-button
+              v-if="row.status === 'draft'"
+              v-perms="'mes:workorder:delete'"
+              link
+              type="danger"
+              :size="size"
+              @click="handleDeleteOrder(row)"
+            >
+              删除
+            </el-button>
+          </template>
+          <template #empty>
+            <el-empty
+              :description="hasFilters ? '没有匹配的工单' : '还没有工单'"
+            >
+              <el-button
+                v-if="!hasFilters"
+                v-perms="'mes:workorder:create'"
+                type="primary"
+                plain
+                @click="openCreate"
+              >
+                新建第一张工单
+              </el-button>
+            </el-empty>
+          </template>
+        </pure-table>
+      </template>
+    </PureTableBar>
+
+    <!-- ── 工单详情抽屉 ── -->
+    <el-drawer
+      v-model="detailVisible"
+      title="工单详情"
+      size="560px"
+      :destroy-on-close="false"
+    >
+      <div v-loading="detailLoading">
+        <template v-if="detail">
+          <div class="detail-head">
+            <div>
+              <p class="detail-no">{{ detail.work_order_no }}</p>
+              <p class="detail-product">
+                {{ detail.product_name }}（{{ detail.product_code }}）
+              </p>
+            </div>
+            <el-tag :type="statusTagTypes[detail.status]">
+              {{ statusLabels[detail.status] }}
+            </el-tag>
+          </div>
+
+          <div
+            v-if="nextAction || ['draft', 'released'].includes(detail.status)"
+            class="detail-actions"
+          >
+            <el-button
+              v-if="nextAction"
+              v-perms="'mes:workorder:status'"
+              type="primary"
+              @click="advanceStatus"
+            >
+              {{ nextAction.label }}
+            </el-button>
+            <el-button
+              v-if="['draft', 'released'].includes(detail.status)"
+              v-perms="'mes:workorder:edit'"
+              @click="openEdit(detail)"
+            >
+              编辑
+            </el-button>
+          </div>
+
+          <el-descriptions :column="1" border class="detail-desc">
+            <el-descriptions-item label="产品">
+              {{ detail.product_name }}（{{ detail.product_code }}）
+            </el-descriptions-item>
+            <el-descriptions-item label="数量">
+              {{ formatQuantity(detail) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="累计完工">
+              {{ totalLogQty }} {{ detail.unit }}
+            </el-descriptions-item>
+            <el-descriptions-item label="优先级">
+              {{ priorityLabels[detail.priority] }}
+            </el-descriptions-item>
+            <el-descriptions-item label="产线">
+              {{ detail.production_line || "—" }}
+            </el-descriptions-item>
+            <el-descriptions-item label="关联设备">
+              {{ detail.equipment_no || "—" }}
+            </el-descriptions-item>
+            <el-descriptions-item label="负责人">
+              {{ detail.assignee_name || "—" }}
+            </el-descriptions-item>
+            <el-descriptions-item label="计划开始">
+              {{ formatDate(detail.planned_start) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="计划结束">
+              {{ formatDate(detail.planned_end) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="实际开始">
+              {{ formatDate(detail.actual_start) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="实际结束">
+              {{ formatDate(detail.actual_end) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="备注">
+              {{ detail.remark || "—" }}
+            </el-descriptions-item>
+          </el-descriptions>
+
+          <h3 class="detail-subtitle">操作记录</h3>
+          <el-timeline v-if="history.length">
+            <el-timeline-item
+              v-for="(item, index) in history"
+              :key="item.id"
+              :timestamp="formatDate(item.created_at)"
+              :color="index === 0 ? 'var(--el-color-primary)' : ''"
+              :hollow="index !== 0"
+            >
+              <span>{{ item.user_name }}</span>
+              <span class="history-action">
+                {{ historyLabels[item.action] ?? item.action }}
+              </span>
+              <span v-if="historyStatus(item)" class="history-status">
+                → {{ historyStatus(item) }}
+              </span>
+            </el-timeline-item>
+          </el-timeline>
+          <el-empty v-else description="暂无操作记录" :image-size="64" />
+        </template>
+      </div>
+    </el-drawer>
+
+    <!-- ── 工单表单 ── -->
+    <el-dialog
+      v-model="formVisible"
+      :title="isEditing ? '编辑工单' : '新建工单'"
+      width="560px"
+    >
+      <el-form ref="formRef" :model="form" :rules="rules" label-width="90px">
+        <el-form-item label="产品编码" prop="product_code">
+          <el-input
+            v-model="form.product_code"
+            :disabled="!canEditBase"
+            placeholder="如 P-100"
+          />
+        </el-form-item>
+        <el-form-item label="产品名称" prop="product_name">
+          <el-input
+            v-model="form.product_name"
+            :disabled="!canEditBase"
+            placeholder="如 电机外壳"
+          />
+        </el-form-item>
+        <el-form-item label="数量" prop="quantity">
+          <el-input-number
+            v-model="form.quantity"
+            :min="0.01"
+            :precision="2"
+            :step="1"
+            :disabled="!canEditBase"
+          />
+        </el-form-item>
+        <el-form-item label="单位" prop="unit">
+          <el-input
+            v-model="form.unit"
+            :disabled="!canEditBase"
+            placeholder="件"
+          />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-select v-model="form.priority">
+            <el-option label="低" value="low" />
+            <el-option label="普通" value="normal" />
+            <el-option label="高" value="high" />
+            <el-option label="紧急" value="urgent" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="产线">
+          <el-select
+            v-model="form.production_line"
+            allow-create
+            clearable
+            filterable
+            placeholder="选择或输入产线"
+          >
+            <el-option
+              v-for="line in productionLineOptions"
+              :key="line"
+              :label="line"
+              :value="line"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="关联设备">
+          <el-select
+            v-model="form.equipment_id"
+            clearable
+            placeholder="选择设备"
+          >
+            <el-option
+              v-for="item in availableEquipments"
+              :key="item.id"
+              :label="`${item.equipment_no} ${item.name}`"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计划开始">
+          <el-date-picker
+            v-model="form.planned_start"
+            type="datetime"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            placeholder="选择时间"
+          />
+        </el-form-item>
+        <el-form-item label="计划结束">
+          <el-date-picker
+            v-model="form.planned_end"
+            type="datetime"
+            value-format="YYYY-MM-DDTHH:mm:ss"
+            placeholder="选择时间"
+          />
+        </el-form-item>
+        <el-form-item label="负责人">
+          <el-select
+            v-model="form.assignee_id"
+            clearable
+            placeholder="选择负责人"
+          >
+            <el-option
+              v-for="item in assignees"
+              :key="item.id"
+              :label="item.nickname"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button :disabled="formSubmitting" @click="formVisible = false">
+          取消
+        </el-button>
+        <el-button type="primary" :loading="formSubmitting" @click="submitForm">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style lang="scss" scoped>
+.search-form {
+  :deep(.el-form-item) {
+    margin-bottom: 12px;
+  }
+}
+
+.table-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--el-text-color-primary);
+}
+
+.table-desc {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--el-text-color-secondary);
+}
+
+.order-no {
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 13px;
+}
+
+.progress-text {
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 12px;
+}
+
+.detail-head {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-bottom: 12px;
+}
+
+.detail-no {
+  margin: 0;
+  font-family: var(--el-font-family-mono, monospace);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.detail-product {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 16px;
+}
+
+.detail-desc {
+  margin-bottom: 20px;
+}
+
+.detail-subtitle {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.history-action {
+  margin-left: 6px;
+}
+
+.history-status {
+  margin-left: 6px;
+  color: var(--el-text-color-secondary);
+}
+</style>

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="zz-brand-tile" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6E9BFF" />
+      <stop offset="0.55" stop-color="#386BF3" />
+      <stop offset="1" stop-color="#2247C2" />
+    </linearGradient>
+    <linearGradient id="zz-brand-spark" x1="22" y1="16" x2="42" y2="48" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#D9E6FF" />
+    </linearGradient>
+    <linearGradient id="zz-brand-sheen" x1="10" y1="4" x2="44" y2="42" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.3" />
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#zz-brand-tile)" />
+  <rect x="2" y="2" width="60" height="60" rx="17" fill="url(#zz-brand-sheen)" />
+  <circle cx="32" cy="32" r="20.5" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="3.2" stroke-dasharray="4.5 3.55" stroke-linecap="round" />
+  <path d="M32 12C34.6 23.4 40.6 29.4 52 32C40.6 34.6 34.6 40.6 32 52C29.4 40.6 23.4 34.6 12 32C23.4 29.4 29.4 23.4 32 12Z" fill="url(#zz-brand-spark)" />
+  <circle cx="46.5" cy="46.5" r="3.4" fill="#FFFFFF" />
+</svg>

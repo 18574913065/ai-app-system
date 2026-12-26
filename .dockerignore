@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-ssr
+.git
+.gitignore
+.vscode
+.idea
+docs
+mock
+report.html
+server/.venv
+server/.env
+server/.env.docker
+server/data
+server/.pytest_cache
+**/__pycache__
+*.local
