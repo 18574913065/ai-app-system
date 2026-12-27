@@ -23,6 +23,18 @@
 | 认证与权限 | JWT 访问令牌 + 刷新令牌、目录 / 菜单 / 按钮三级权限、行级数据范围 |
 | 主题与布局 | 浅色 / 暗色模式、响应式布局、登录页视觉与动画 |
 
+## 界面预览
+
+| 登录页 | 首页统计 |
+| --- | --- |
+| ![登录页](src/assets/yanshi/1image.png) | ![首页统计](src/assets/yanshi/2image.png) |
+| **AI 工作台** | **知识库管理** |
+| ![AI 工作台](src/assets/yanshi/3image.png) | ![知识库管理](src/assets/yanshi/4image.png) |
+
+**生产工单**
+
+![生产工单](src/assets/yanshi/5image.png)
+
 ## 技术栈
 
 **前端**
